@@ -14,7 +14,12 @@ import {
 	type SkillEntry,
 	type SkillsClient,
 } from "@jangmanj/mcp/ext-skills";
-import { createTasksExtension } from "@jangmanj/mcp/mrtr-cache";
+import {
+	createTasksExtension,
+	ResultCache,
+	StatefulClient,
+	type TasksRuntime,
+} from "@jangmanj/mcp/mrtr-cache";
 import {
 	createOps,
 	normalizeContent,
@@ -28,14 +33,22 @@ import { StdioTransport } from "@jangmanj/mcp/transport-stdio";
 import { normalizeExposure, type Exposure, type ResolvedServerConfig } from "./config.ts";
 import { convertBlocksOffloaded } from "./content-offloaded.ts";
 import { DiagnosticsLog } from "./diagnostics.ts";
-import { callWithElicitation, consentPort } from "./elicitation.ts";
-import { startPiMcpEvents, type McpEvent, type PiMcpEventsHandle } from "./events.ts";
-import { canonicalResource, createOAuthProvider, FileCredentialStore } from "./oauth.ts";
-import type { ExtensionAPI, ToolAnnotations, ToolDefinition, ToolExposure, ToolResult, Ui } from "./pi-api.ts";
+import { consentPort, elicitationOptions } from "./elicitation.ts";
+import {
+	eventSubKey,
+	EventTools,
+	startPiMcpEvents,
+	type EventSubscribeRequest,
+	type McpEvent,
+	type PiMcpEventsHandle,
+} from "./events.ts";
+import { canonicalResource, createOAuthProvider, FileCredentialStore, openSystemBrowser } from "./oauth.ts";
+import type { EventDeliveryMode, ExtensionAPI, ToolAnnotations, ToolDefinition, ToolExposure, ToolResult, Ui } from "./pi-api.ts";
+import { PromptTools } from "./prompts.ts";
 import { ResourceTools } from "./resources.ts";
 import { createMcpResultSchema, normalizeMcpInputSchema } from "./schema.ts";
 import { createServerSkillsClient, formatOriginTaggedSkill, hasSkills, SkillTools } from "./skills.ts";
-import { cancelTask, getTask, taskHandleResult, TaskTools } from "./tasks.ts";
+import { cancelTask, getTask, hasTasks, taskHandleResult, TaskTools, updateTask } from "./tasks.ts";
 
 export type ServerStatus = "connecting" | "connected" | "error" | "disabled";
 
@@ -50,6 +63,10 @@ export interface ServerState {
 	instructions?: string | undefined;
 	client?: McpClient | undefined;
 	ops?: Ops | undefined;
+	/** Per-connection SEP-2549 ResultCache (ttlMs/cacheScope). */
+	resultCache?: ResultCache | undefined;
+	/** Shared SEP-2663 TasksRuntime for this connection. */
+	tasksRuntime?: TasksRuntime | undefined;
 	/** Set when the server rejected unauthenticated requests. */
 	authRequired?: boolean | undefined;
 	/** Closes the loopback redirect listener of an OAuth provider, if any. */
@@ -58,8 +75,14 @@ export interface ServerState {
 	capabilities?: Record<string, unknown> | undefined;
 	/** Closes the subscriptions/listen stream, if any. */
 	listenClose?: (() => void) | undefined;
-	/** Active SEP-3415 push-events handle, if subscribed. */
+	/** Active SEP-3415 push-events handle, if supported/subscribed. */
 	eventsHandle?: PiMcpEventsHandle | undefined;
+	/** Runtime mcp_events subscriptions persisted across reconnects. */
+	dynamicEventSubs?: Map<string, EventSubscribeRequest> | undefined;
+	/** Subscribed resource URIs for subscriptions/listen persisted across reconnects. */
+	resourceSubUris?: Set<string> | undefined;
+	/** Cached prompt descriptors (refreshed on notifications/prompts/list_changed). */
+	prompts?: readonly Record<string, unknown>[] | undefined;
 	/** Active SEP-2640 skills client, if advertised. */
 	skillsClient?: SkillsClient | undefined;
 	/** Enumerated SEP-2640 skills (frontmatter/manifest only, lazy body). */
@@ -234,6 +257,8 @@ export class McpBridge {
 	private readonly resourceTools: ResourceTools;
 	private readonly skillTools: SkillTools;
 	private readonly taskTools: TaskTools;
+	private readonly eventTools: EventTools;
+	private readonly promptTools: PromptTools;
 	private readonly skillCache = new MemorySkillCache();
 	private readonly exposureByServer = new Map<string, Exposure>();
 	private readonly toolOwner = new Map<string, string>(); // piToolName -> serverName
@@ -264,9 +289,28 @@ export class McpBridge {
 		this.providerToken = opts.providerToken;
 		this.onPushEvent = opts.onPushEvent;
 		const liveStates = () => this.list().map((s) => ({ ...s, enabled: s.config.enabled }));
-		this.resourceTools = new ResourceTools(this.pi, liveStates, this.exposureByServer);
+		this.resourceTools = new ResourceTools(this.pi, liveStates, this.exposureByServer, {
+			subscribe: (server, uri) => this.subscribeResource(server, uri),
+			unsubscribe: (server, uri) => this.unsubscribeResource(server, uri),
+		});
 		this.skillTools = new SkillTools(this.pi, liveStates, this.exposureByServer);
 		this.taskTools = new TaskTools(this.pi, liveStates, this.exposureByServer);
+		this.eventTools = new EventTools(this.pi, liveStates, this.exposureByServer, {
+			onSubscribed: (server, req) => {
+				const st = this.states.get(server);
+				if (!st) return;
+				st.dynamicEventSubs ??= new Map();
+				st.dynamicEventSubs.set(eventSubKey(req.name, req.arguments ?? {}), req);
+			},
+			onUnsubscribed: (server, target) => {
+				const st = this.states.get(server);
+				if (!st?.dynamicEventSubs) return;
+				if ("name" in target) {
+					st.dynamicEventSubs.delete(eventSubKey(target.name, target.arguments ?? {}));
+				}
+			},
+		});
+		this.promptTools = new PromptTools(this.pi, liveStates, this.exposureByServer);
 	}
 
 	get(name: string): ServerState | undefined {
@@ -332,10 +376,16 @@ export class McpBridge {
 				state.error = "removed from configuration";
 			}
 		}
+		this.ensureAllMetaTools();
+		this.ensureReachTools();
+	}
+
+	private ensureAllMetaTools(): void {
 		this.resourceTools.ensure();
 		this.skillTools.ensure();
 		this.taskTools.ensure();
-		this.ensureReachTools();
+		this.eventTools.ensure();
+		this.promptTools.ensure();
 	}
 
 	private connectInBackground(state: ServerState): void {
@@ -473,9 +523,7 @@ export class McpBridge {
 				this.pi.setActiveTools(active.filter((n) => !hiddenNames.has(n)));
 			}
 		}
-		this.resourceTools.ensure();
-		this.skillTools.ensure();
-		this.taskTools.ensure();
+		this.ensureAllMetaTools();
 	}
 
 	private async teardown(state: ServerState): Promise<void> {
@@ -483,9 +531,12 @@ export class McpBridge {
 		const eventsHandle = state.eventsHandle;
 		state.client = undefined;
 		state.ops = undefined;
+		state.resultCache = undefined;
+		state.tasksRuntime = undefined;
 		state.eventsHandle = undefined;
 		state.skillsClient = undefined;
 		state.skills = undefined;
+		state.prompts = undefined;
 		this.skillCache.evictServer(state.name);
 		state.listenClose?.();
 		state.listenClose = undefined;
@@ -510,7 +561,7 @@ export class McpBridge {
 	private async buildClient(
 		config: ResolvedServerConfig,
 		state: ServerState,
-	): Promise<{ client: McpClient; eventsExtension?: ReturnType<typeof createEventsExtension> }> {
+	): Promise<{ client: McpClient; eventsExtension: ReturnType<typeof createEventsExtension> }> {
 		let transport: StdioTransport | HttpTransport;
 		if (config.kind === "stdio") {
 			transport = new StdioTransport({
@@ -552,29 +603,44 @@ export class McpBridge {
 			server: { key: config.name, label: config.name },
 			clientInfo: { name: "pi", version: "pi-adapter" },
 			defaults: { timeoutMs: config.timeoutMs },
-			ports: { consent: consentPort(this.ui, config.name) },
+			ports: {
+				consent: consentPort(this.ui, config.name),
+				browser: { open: openSystemBrowser },
+			},
 		});
-		client.use(
-			createTasksExtension({
-				serverKey: config.name,
-				request: (method, params, opts) => client.request(method, params, opts),
-				peerCapabilities: () => (state.capabilities ?? {}) as Record<string, unknown>,
-			}),
-		);
+		const tasksExt = createTasksExtension({
+			serverKey: config.name,
+			request: (method, params, opts) => client.request(method, params, opts),
+			peerCapabilities: () => (state.capabilities ?? {}) as Record<string, unknown>,
+			elicitation: elicitationOptions(this.ui, config.name),
+		});
+		state.tasksRuntime = tasksExt;
+		client.use(tasksExt);
 		client.use(createSkillsExtension());
-		let eventsExtension: ReturnType<typeof createEventsExtension> | undefined;
-		if (config.subscribe !== undefined && config.subscribe !== false) {
-			eventsExtension = createEventsExtension({ enabled: true, healthy: true });
-			client.use(eventsExtension);
-		}
-		return { client, ...(eventsExtension ? { eventsExtension } : {}) };
+		const eventsExtension = createEventsExtension({ enabled: true, healthy: true });
+		client.use(eventsExtension);
+		return { client, eventsExtension };
 	}
 
 	private async connect(state: ServerState): Promise<void> {
 		const { config } = state;
 		try {
 			const { client, eventsExtension } = await this.buildClient(config, state);
-			const ops = createOps(client);
+			const stateful = new StatefulClient({
+				request: (method, params, opts) => client.request(method, params, opts),
+				serverRef: state.name,
+				cache: { now: () => Date.now() },
+				...elicitationOptions(this.ui, state.name),
+				maxRounds: 8,
+			});
+			state.resultCache = stateful.cache;
+			const ops = createOps(
+				{
+					request: (method, params, opts) =>
+						stateful.request(method, params, opts) as never,
+				},
+				{ capabilities: () => state.capabilities },
+			);
 			state.client = client;
 			state.ops = ops;
 
@@ -596,17 +662,25 @@ export class McpBridge {
 				state.description = config.description;
 			}
 
-			if (eventsExtension && config.subscribe !== undefined && config.subscribe !== false) {
-				state.eventsHandle = await startPiMcpEvents({
-					serverName: state.name,
-					subscribe: config.subscribe,
-					client,
-					extension: eventsExtension,
-					peerCapabilities: () => state.capabilities,
-					cursors: this.eventCursors,
-					seenEventIds: this.seenEventIds,
-					deliver: (text, event) => this.deliverPushEvent(text, event, state.config),
-				});
+			state.eventsHandle = await startPiMcpEvents({
+				serverName: state.name,
+				subscribe: config.subscribe ?? false,
+				client,
+				extension: eventsExtension,
+				peerCapabilities: () => state.capabilities,
+				cursors: this.eventCursors,
+				seenEventIds: this.seenEventIds,
+				deliver: (text, event, deliveryOverride) =>
+					this.deliverPushEvent(text, event, state.config, deliveryOverride),
+				onDiagnostic: (msg) => this.log?.line(state.name, msg),
+				onTerminated: (sub) => {
+					state.dynamicEventSubs?.delete(eventSubKey(sub.name, sub.arguments));
+				},
+			});
+			if (state.eventsHandle.supported && state.dynamicEventSubs) {
+				for (const req of state.dynamicEventSubs.values()) {
+					await state.eventsHandle.subscribe(req);
+				}
 			}
 
 			const listed = await ops.tools.listAll({ maxItems: 10_000 });
@@ -650,10 +724,8 @@ export class McpBridge {
 			state.error = undefined;
 			state.authRequired = undefined;
 			this.exposureByServer.set(state.name, config.exposure);
-			this.resourceTools.ensure();
-			this.skillTools.ensure();
-			this.taskTools.ensure();
-			this.startListen(state);
+			this.ensureAllMetaTools();
+			await this.startListen(state);
 			this.log?.line(state.name, `connected (${state.toolCount} tools)`);
 		} catch (err) {
 			const wasAuth = state.authRequired === true;
@@ -670,6 +742,7 @@ export class McpBridge {
 		text: string,
 		event: McpEvent,
 		config: ResolvedServerConfig,
+		deliveryOverride?: EventDeliveryMode,
 	): Promise<void> {
 		if (this.onPushEvent) {
 			await this.onPushEvent(text, event, config);
@@ -689,7 +762,7 @@ export class McpBridge {
 			},
 			{
 				triggerTurn: true,
-				deliverAs: config.eventDelivery ?? "followUp",
+				deliverAs: deliveryOverride ?? config.eventDelivery ?? "followUp",
 			},
 		);
 	}
@@ -764,28 +837,93 @@ export class McpBridge {
 		state.toolCount = seen.size;
 	}
 
-	private startListen(state: ServerState): void {
+	private async startListen(state: ServerState, waitForAckMs = 0): Promise<void> {
 		if (state.listenClose || !state.client) return;
 		const toolsCap = state.capabilities?.tools as { listChanged?: boolean } | undefined;
-		if (toolsCap?.listChanged !== true) return;
-		const stream = state.client.openStream("subscriptions/listen", {
-			notifications: { toolsListChanged: true, promptsListChanged: true, resourcesListChanged: true },
-		});
+		const promptsCap = state.capabilities?.prompts as { listChanged?: boolean } | undefined;
+		const resourcesCap = state.capabilities?.resources as
+			| { listChanged?: boolean; subscribe?: boolean }
+			| undefined;
+		const subUris = resourcesCap?.subscribe === true && state.resourceSubUris?.size
+			? [...state.resourceSubUris]
+			: undefined;
+
+		const notifications: Record<string, unknown> = {};
+		if (toolsCap?.listChanged === true) notifications.toolsListChanged = true;
+		if (promptsCap?.listChanged === true) notifications.promptsListChanged = true;
+		if (resourcesCap?.listChanged === true) notifications.resourcesListChanged = true;
+		if (subUris && subUris.length > 0) notifications.resourceSubscriptions = subUris;
+		if (Object.keys(notifications).length === 0 && !hasTasks({ name: state.name, status: "connected", capabilities: state.capabilities })) {
+			return;
+		}
+
+		const stream = state.client.openStream("subscriptions/listen", { notifications });
 		state.listenClose = () => stream.close();
+		let resolveAck: (() => void) | undefined;
+		const ackPromise = waitForAckMs > 0
+			? new Promise<void>((resolve) => {
+					const t = setTimeout(resolve, waitForAckMs);
+					t.unref?.();
+					resolveAck = () => {
+						clearTimeout(t);
+						resolve();
+					};
+				})
+			: undefined;
+
 		void (async () => {
 			try {
 				for await (const notification of stream) {
+					if (notification.method === "notifications/subscriptions/acknowledged") {
+						resolveAck?.();
+						resolveAck = undefined;
+						continue;
+					}
 					if (notification.method === "notifications/tools/list_changed") {
+						state.resultCache?.notification(state.name, notification.method, notification.params ?? {});
 						await this.refreshTools(state);
-					} else if (notification.method === "notifications/resources/list_changed" && state.skillsClient) {
-						const refreshed = await state.skillsClient.listAll();
-						if (refreshed.kind === "ok") state.skills = refreshed.value.skills;
+					} else if (notification.method === "notifications/prompts/list_changed") {
+						state.resultCache?.notification(state.name, notification.method, notification.params ?? {});
+						await this.refreshPrompts(state);
+					} else if (notification.method === "notifications/resources/list_changed") {
+						state.resultCache?.notification(state.name, notification.method, notification.params ?? {});
+						if (state.skillsClient) {
+							const refreshed = await state.skillsClient.listAll();
+							if (refreshed.kind === "ok") state.skills = refreshed.value.skills;
+						}
+						this.resourceTools.ensure();
+					} else if (notification.method === "notifications/resources/updated") {
+						const params = (notification.params ?? {}) as Record<string, unknown>;
+						state.resultCache?.notification(state.name, notification.method, params);
+						const uri = typeof params.uri === "string" ? params.uri : "";
+						if (uri) {
+							this.pi.sendMessage?.(
+								{
+									customType: "mcp-resource-updated",
+									content: `<mcp_resource_updated server="${state.name}" uri="${uri}" />`,
+									display: true,
+									details: { server: state.name, uri },
+								},
+								{
+									triggerTurn: true,
+									deliverAs: state.config.eventDelivery ?? "followUp",
+								},
+							);
+						}
+					} else if (notification.method === "notifications/tasks") {
+						state.tasksRuntime?.notify(notification);
+					} else if (notification.method === "notifications/events/list_changed") {
+						await state.eventsHandle?.listAll().catch(() => {});
 					}
 				}
 			} catch {
 				// listen stream ended; reconnect re-establishes it
+			} finally {
+				resolveAck?.();
 			}
 		})();
+
+		if (ackPromise) await ackPromise;
 	}
 
 	private async refreshTools(state: ServerState): Promise<void> {
@@ -795,6 +933,51 @@ export class McpBridge {
 		this.registerTools(state, listed.value.items);
 		this.ensureReachTools();
 		this.log?.line(state.name, `tools/list_changed (${state.toolCount} tools)`);
+	}
+
+	private async refreshPrompts(state: ServerState): Promise<void> {
+		if (!state.ops) return;
+		const listed = await state.ops.prompts.listAll();
+		if (listed.kind !== "ok") return;
+		state.prompts = listed.value.items;
+		this.log?.line(state.name, `prompts/list_changed (${listed.value.items.length} prompts)`);
+	}
+
+	async subscribeResource(
+		serverName: string,
+		uri: string,
+	): Promise<{ subscribed: boolean; uris: readonly string[] }> {
+		const state = this.states.get(serverName);
+		if (!state?.client || state.status !== "connected" || !state.config.enabled) {
+			throw new Error(`MCP server "${serverName}" is not connected`);
+		}
+		const resCap = state.capabilities?.resources as { subscribe?: boolean } | undefined;
+		if (resCap?.subscribe !== true) {
+			throw new Error(`MCP server "${serverName}" does not advertise resources.subscribe`);
+		}
+		state.resourceSubUris ??= new Set();
+		state.resourceSubUris.add(uri);
+		state.listenClose?.();
+		state.listenClose = undefined;
+		await this.startListen(state, 2_000);
+		return { subscribed: true, uris: [...state.resourceSubUris] };
+	}
+
+	async unsubscribeResource(
+		serverName: string,
+		uri: string,
+	): Promise<{ removed: boolean; uris: readonly string[] }> {
+		const state = this.states.get(serverName);
+		if (!state?.client || state.status !== "connected" || !state.config.enabled) {
+			throw new Error(`MCP server "${serverName}" is not connected`);
+		}
+		const removed = state.resourceSubUris?.delete(uri) ?? false;
+		if (removed) {
+			state.listenClose?.();
+			state.listenClose = undefined;
+			await this.startListen(state, 2_000);
+		}
+		return { removed, uris: [...(state.resourceSubUris ?? [])] };
 	}
 
 	private async callTool(
@@ -834,16 +1017,12 @@ export class McpBridge {
 				});
 			}
 		};
-		let outcome = await callWithElicitation(
-			state,
-			toolName,
-			params,
-			{
-				...(signal !== undefined ? { signal } : {}),
-				onProgress: progress,
-			},
-			this.ui,
-		);
+		const callOpts = {
+			allowUnvalidated: true,
+			...(signal !== undefined ? { signal } : {}),
+			onProgress: progress,
+		};
+		let outcome = await state.ops.tools.call(toolName, params, callOpts);
 		if (
 			outcome.kind === "transport-failure" &&
 			RETRY_KINDS.has(outcome.failure.kind) &&
@@ -855,15 +1034,7 @@ export class McpBridge {
 				// fall through to reporting the original outcome
 			}
 			if (state.ops && state.status === "connected") {
-				outcome = await callWithElicitation(
-					state,
-					toolName,
-					params,
-					{
-						...(signal !== undefined ? { signal } : {}),
-					},
-					this.ui,
-				);
+				outcome = await state.ops.tools.call(toolName, params, callOpts);
 			}
 		}
 		if (outcome.kind === "task-handle") return taskHandleResult(state, toolName, outcome);
@@ -921,11 +1092,12 @@ export class McpBridge {
 		if (!state?.ops) throw new Error(`MCP server "${name}" is not connected`);
 		const outcome = await state.ops.prompts.listAll();
 		if (outcome.kind !== "ok") throw new Error(`prompts/list failed: ${outcome.kind}`);
+		state.prompts = outcome.value.items;
 		return outcome.value.items;
 	}
 
 	/** Prompt get for /mcp prompt. */
-	async promptGet(name: string, prompt: string, args: Record<string, string>): Promise<unknown> {
+	async promptGet(name: string, prompt: string, args: Record<string, string>) {
 		const state = this.states.get(name);
 		if (!state?.ops) throw new Error(`MCP server "${name}" is not connected`);
 		const outcome = await state.ops.prompts.get(prompt, args);
@@ -941,19 +1113,45 @@ export class McpBridge {
 		return outcome.value.items.map((item: { raw: Record<string, unknown> }) => item.raw);
 	}
 
-	eventsStatus(name: string): { advertised: readonly string[]; subscribed: readonly string[] } {
+	eventsStatus(name: string): {
+		advertised: readonly string[];
+		subscribed: readonly string[];
+		active: ReturnType<PiMcpEventsHandle["subscriptions"]>;
+	} {
 		const state = this.states.get(name);
 		if (!state || state.status !== "connected") throw new Error(`MCP server "${name}" is not connected`);
 		return {
 			advertised: state.eventsHandle?.advertised ?? [],
 			subscribed: state.eventsHandle?.subscribed ?? [],
+			active: state.eventsHandle?.subscriptions() ?? [],
 		};
 	}
 
-	async taskState(name: string, taskId: string, cancel = false): Promise<unknown> {
+	async subscribeEvent(name: string, req: EventSubscribeRequest) {
+		const state = this.states.get(name);
+		if (!state?.eventsHandle || !state.eventsHandle.supported || state.status !== "connected") {
+			throw new Error(`MCP server "${name}" does not support SEP-3415 events`);
+		}
+		const res = await state.eventsHandle.subscribe(req);
+		state.dynamicEventSubs ??= new Map();
+		state.dynamicEventSubs.set(eventSubKey(req.name, req.arguments ?? {}), req);
+		return res;
+	}
+
+	unsubscribeEvent(name: string, eventName: string, args?: Record<string, unknown>): boolean {
+		const state = this.states.get(name);
+		if (!state?.eventsHandle) throw new Error(`MCP server "${name}" is not connected`);
+		const removed = state.eventsHandle.unsubscribe({ name: eventName, ...(args ? { arguments: args } : {}) });
+		if (removed) state.dynamicEventSubs?.delete(eventSubKey(eventName, args ?? {}));
+		return removed;
+	}
+
+	async taskState(name: string, taskId: string, action: "get" | "cancel" | "update" = "get", inputResponses?: Record<string, unknown>): Promise<unknown> {
 		const state = this.states.get(name);
 		if (!state?.ops) throw new Error(`MCP server "${name}" is not connected`);
-		return cancel ? cancelTask(state, taskId) : getTask(state, taskId);
+		if (action === "cancel") return cancelTask(state, taskId);
+		if (action === "update") return updateTask(state, taskId, inputResponses);
+		return getTask(state, taskId);
 	}
 
 	async skillsList(name: string): Promise<readonly SkillEntry[]> {
@@ -1019,9 +1217,7 @@ export class McpBridge {
 		if (demotedFromDirect.size > 0) {
 			this.pi.setActiveTools(this.pi.getActiveTools().filter((n) => !demotedFromDirect.has(n)));
 		}
-		this.resourceTools.ensure();
-		this.skillTools.ensure();
-		this.taskTools.ensure();
+		this.ensureAllMetaTools();
 		this.ensureReachTools();
 	}
 

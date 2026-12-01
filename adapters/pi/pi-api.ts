@@ -57,6 +57,8 @@ export interface ToolDefinition {
 export interface McpSubscriptionSpecEntry {
 	readonly name: string;
 	readonly arguments?: Record<string, unknown>;
+	readonly delivery?: "push" | "poll";
+	readonly eventDelivery?: EventDeliveryMode;
 	readonly holdSettle?: boolean;
 	readonly maxAgeMs?: number;
 	readonly heartbeatMs?: number;
@@ -158,6 +160,7 @@ export interface ExtensionAPI {
 	registerTool(definition: ToolDefinition): void;
 	registerCommand(name: string, definition: CommandDefinition): void;
 	sendMessage?<T = unknown>(message: CustomMessagePayload<T>, options?: SendMessageOptions): void;
+	sendUserMessage?(content: string | PiContent[], options?: { deliverAs?: "followUp" | "steer" }): void;
 	appendEntry?<T = unknown>(customType: string, data?: T): void;
 	getActiveTools(): string[];
 	setActiveTools(names: string[]): void;

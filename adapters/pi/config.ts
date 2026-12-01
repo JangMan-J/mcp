@@ -253,11 +253,20 @@ function parseSubscribe(
 			(item as { name: string }).name.trim() !== ""
 		) {
 			const spec = item as Record<string, unknown>;
+			const delivery = spec.delivery === "push" || spec.delivery === "poll" ? spec.delivery : undefined;
+			const evDel =
+				spec.eventDelivery === "followUp" ||
+				spec.eventDelivery === "steer" ||
+				spec.eventDelivery === "nextTurn"
+					? spec.eventDelivery
+					: undefined;
 			out.push({
 				name: (spec.name as string).trim(),
 				...(typeof spec.arguments === "object" && spec.arguments !== null && !Array.isArray(spec.arguments)
 					? { arguments: spec.arguments as Record<string, unknown> }
 					: {}),
+				...(delivery !== undefined ? { delivery } : {}),
+				...(evDel !== undefined ? { eventDelivery: evDel } : {}),
 				...(typeof spec.holdSettle === "boolean" ? { holdSettle: spec.holdSettle } : {}),
 				...(typeof spec.maxAgeMs === "number" ? { maxAgeMs: spec.maxAgeMs } : {}),
 				...(typeof spec.heartbeatMs === "number" ? { heartbeatMs: spec.heartbeatMs } : {}),

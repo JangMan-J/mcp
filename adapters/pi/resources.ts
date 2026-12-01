@@ -12,6 +12,11 @@ export const RESOURCE_TOOL_NAMES = [
 	"read_mcp_resource",
 ] as const;
 
+export const RESOURCE_SUB_TOOL_NAMES = [
+	"subscribe_mcp_resource",
+	"unsubscribe_mcp_resource",
+] as const;
+
 export interface ResourceServer {
 	readonly name: string;
 	readonly status: string;
@@ -23,6 +28,11 @@ export interface ResourceServer {
 
 export function hasResources(state: ResourceServer): boolean {
 	return typeof state.capabilities?.resources === "object" && state.capabilities.resources !== null;
+}
+
+export function hasResourceSubscribe(state: ResourceServer): boolean {
+	const res = state.capabilities?.resources;
+	return typeof res === "object" && res !== null && (res as { subscribe?: unknown }).subscribe === true;
 }
 
 /** Omit MCP App UI resources that Pi cannot render (docs/mcp.md). */
@@ -49,10 +59,11 @@ function toPiExposure(e: Exposure): ToolExposure {
 export function widestExposure(
 	states: readonly ResourceServer[],
 	exposures: ReadonlyMap<string, Exposure>,
+	predicate: (state: ResourceServer) => boolean = hasResources,
 ): Exposure {
 	let best: Exposure = "hidden";
 	for (const state of states) {
-		if (state.status !== "connected" || state.enabled === false || !hasResources(state)) continue;
+		if (state.status !== "connected" || state.enabled === false || !predicate(state)) continue;
 		const e = exposures.get(state.name) ?? "codemode";
 		if (exposureRank(e) > exposureRank(best)) best = e;
 	}
@@ -78,24 +89,45 @@ function jsonText(value: unknown): Promise<ToolResult> {
 	}));
 }
 
+export interface ResourceSubscriptionHooks {
+	subscribe?(server: string, uri: string): Promise<{ subscribed: boolean; uris: readonly string[] }>;
+	unsubscribe?(server: string, uri: string): Promise<{ removed: boolean; uris: readonly string[] }>;
+}
+
 export class ResourceTools {
+	readonly #pi: ExtensionAPI;
+	readonly #states: () => ResourceServer[];
+	readonly #exposures: ReadonlyMap<string, Exposure>;
+	readonly #subHooks: ResourceSubscriptionHooks;
 	#lastExposure: Exposure | undefined;
+	#lastSubExposure: Exposure | undefined;
 
 	constructor(
-		private readonly pi: ExtensionAPI,
-		private readonly states: () => ResourceServer[],
-		private readonly exposures: ReadonlyMap<string, Exposure>,
-	) {}
+		pi: ExtensionAPI,
+		states: () => ResourceServer[],
+		exposures: ReadonlyMap<string, Exposure>,
+		subHooks: ResourceSubscriptionHooks = {},
+	) {
+		this.#pi = pi;
+		this.#states = states;
+		this.#exposures = exposures;
+		this.#subHooks = subHooks;
+	}
 
 	ensure(): void {
-		const next = widestExposure(this.states(), this.exposures);
+		this.ensureCore();
+		this.ensureSubscribeTools();
+	}
+
+	private ensureCore(): void {
+		const next = widestExposure(this.#states(), this.#exposures, hasResources);
 		if (next === this.#lastExposure || (this.#lastExposure === undefined && next === "hidden")) return;
 		const wasDirect = this.#lastExposure === "direct";
 		this.#lastExposure = next;
 		const exposure = toPiExposure(next);
 		const annotations = { readOnlyHint: true };
 
-		this.pi.registerTool({
+		this.#pi.registerTool({
 			name: "list_mcp_resources",
 			label: "List MCP Resources",
 			description:
@@ -108,7 +140,7 @@ export class ResourceTools {
 			annotations,
 			execute: (_id, params) => this.list(params),
 		});
-		this.pi.registerTool({
+		this.#pi.registerTool({
 			name: "list_mcp_resource_templates",
 			label: "List MCP Resource Templates",
 			description: "List URI templates for resources MCP servers do not list directly.",
@@ -120,7 +152,7 @@ export class ResourceTools {
 			annotations,
 			execute: (_id, params) => this.listTemplates(params),
 		});
-		this.pi.registerTool({
+		this.#pi.registerTool({
 			name: "read_mcp_resource",
 			label: "Read MCP Resource",
 			description:
@@ -137,12 +169,65 @@ export class ResourceTools {
 
 		if (wasDirect && exposure !== "direct") {
 			const drop = new Set<string>(RESOURCE_TOOL_NAMES);
-			this.pi.setActiveTools(this.pi.getActiveTools().filter((n) => !drop.has(n)));
+			this.#pi.setActiveTools(this.#pi.getActiveTools().filter((n) => !drop.has(n)));
+		}
+	}
+
+	private ensureSubscribeTools(): void {
+		if (!this.#subHooks.subscribe || !this.#subHooks.unsubscribe) return;
+		const next = widestExposure(this.#states(), this.#exposures, hasResourceSubscribe);
+		if (next === this.#lastSubExposure || (this.#lastSubExposure === undefined && next === "hidden")) return;
+		const wasDirect = this.#lastSubExposure === "direct";
+		this.#lastSubExposure = next;
+		const exposure = toPiExposure(next);
+
+		this.#pi.registerTool({
+			name: "subscribe_mcp_resource",
+			label: "Subscribe MCP Resource",
+			description: "Subscribe to live notifications/resources/updated for a resource URI via subscriptions/listen.",
+			parameters: {
+				type: "object",
+				properties: { server: { type: "string" }, uri: { type: "string" } },
+				required: ["server", "uri"],
+			},
+			exposure,
+			annotations: { readOnlyHint: false },
+			execute: async (_id, params) => {
+				if (typeof params.server !== "string" || typeof params.uri !== "string") {
+					throw new Error("server and uri are required");
+				}
+				const res = await this.#subHooks.subscribe!(params.server, params.uri);
+				return jsonText({ server: params.server, uri: params.uri, ...res });
+			},
+		});
+		this.#pi.registerTool({
+			name: "unsubscribe_mcp_resource",
+			label: "Unsubscribe MCP Resource",
+			description: "Unsubscribe from live updates for an MCP resource URI.",
+			parameters: {
+				type: "object",
+				properties: { server: { type: "string" }, uri: { type: "string" } },
+				required: ["server", "uri"],
+			},
+			exposure,
+			annotations: { readOnlyHint: false },
+			execute: async (_id, params) => {
+				if (typeof params.server !== "string" || typeof params.uri !== "string") {
+					throw new Error("server and uri are required");
+				}
+				const res = await this.#subHooks.unsubscribe!(params.server, params.uri);
+				return jsonText({ server: params.server, uri: params.uri, ...res });
+			},
+		});
+
+		if (wasDirect && exposure !== "direct") {
+			const drop = new Set<string>(RESOURCE_SUB_TOOL_NAMES);
+			this.#pi.setActiveTools(this.#pi.getActiveTools().filter((n) => !drop.has(n)));
 		}
 	}
 
 	private server(name: string): ResourceServer {
-		const state = this.states().find((s) => s.name === name);
+		const state = this.#states().find((s) => s.name === name);
 		if (!state?.ops || state.status !== "connected" || state.enabled === false) {
 			throw new Error(`MCP server "${name}" is not connected`);
 		}
@@ -170,7 +255,7 @@ export class ResourceTools {
 			});
 		}
 		const resources: unknown[] = [];
-		for (const state of this.states()) {
+		for (const state of this.#states()) {
 			if (state.status !== "connected" || state.enabled === false || !state.ops || !hasResources(state)) continue;
 			const outcome = await transientRetry(() => state.ops!.resources.listAll());
 			if (outcome.kind !== "ok") throw new Error(`resources/list ${state.name} failed: ${outcome.kind}`);
@@ -186,27 +271,39 @@ export class ResourceTools {
 	private async listTemplates(params: Record<string, unknown>): Promise<ToolResult> {
 		const server = params.server;
 		const cursor = params.cursor;
-		const states =
-			typeof server === "string"
-				? [this.server(server)]
-				: this.states().filter(
-						(s) => s.status === "connected" && s.enabled !== false && s.ops && hasResources(s),
-					);
-		const resourceTemplates: unknown[] = [];
-		let nextCursor: string | undefined;
-		for (const state of states) {
+		if (server !== undefined && typeof server !== "string") throw new Error("server must be a string");
+		if (cursor !== undefined && typeof cursor !== "string") throw new Error("cursor must be a string");
+		if (typeof server === "string") {
+			const state = this.server(server);
 			const outcome = await transientRetry(() =>
-				state.ops!.resources.listTemplates({ ...(cursor !== undefined ? { cursor: cursor as string } : {}) }),
+				state.ops!.resources.listTemplates({ ...(cursor !== undefined ? { cursor } : {}) }),
 			);
 			if (outcome.kind !== "ok") {
 				throw new Error(`resources/templates/list ${state.name} failed: ${outcome.kind}`);
 			}
-			for (const item of outcome.value.items) {
-				resourceTemplates.push(sanitizeResourceItem(state.name, item.raw));
-			}
-			nextCursor = outcome.value.nextCursor;
+			const resourceTemplates = outcome.value.items
+				.filter((item) => !isMcpAppResource(item.raw))
+				.map((item) => sanitizeResourceItem(server, item.raw));
+			return jsonText({
+				server,
+				resourceTemplates,
+				...(outcome.value.nextCursor !== undefined ? { nextCursor: outcome.value.nextCursor } : {}),
+			});
 		}
-		return jsonText({ resourceTemplates, ...(nextCursor !== undefined ? { nextCursor } : {}) });
+		const resourceTemplates: unknown[] = [];
+		for (const state of this.#states()) {
+			if (state.status !== "connected" || state.enabled === false || !state.ops || !hasResources(state)) continue;
+			const outcome = await transientRetry(() => state.ops!.resources.listAllTemplates());
+			if (outcome.kind !== "ok") {
+				throw new Error(`resources/templates/list ${state.name} failed: ${outcome.kind}`);
+			}
+			for (const item of outcome.value.items) {
+				if (!isMcpAppResource(item.raw)) {
+					resourceTemplates.push(sanitizeResourceItem(state.name, item.raw));
+				}
+			}
+		}
+		return jsonText({ resourceTemplates });
 	}
 
 	private async read(params: Record<string, unknown>): Promise<ToolResult> {

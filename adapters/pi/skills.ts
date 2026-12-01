@@ -17,6 +17,8 @@ export const SKILL_TOOL_NAMES = [
 	"read_mcp_skill_file",
 ] as const;
 
+export const SKILL_DIR_TOOL_NAMES = ["read_mcp_skill_directory"] as const;
+
 export interface SkillServer {
 	readonly name: string;
 	readonly status: string;
@@ -37,6 +39,15 @@ export function hasSkills(state: SkillServer): boolean {
 	return typeof s === "object" && s !== null && !Array.isArray(s);
 }
 
+export function hasSkillDirectoryRead(state: SkillServer): boolean {
+	if (!hasSkills(state)) return false;
+	const s = ((state.capabilities!.extensions as Record<string, unknown>)[SKILLS_EXTENSION_ID]) as Record<
+		string,
+		unknown
+	>;
+	return s.directoryRead === true;
+}
+
 function exposureRank(e: Exposure): number {
 	return e === "direct" ? 3 : e === "codemode" ? 2 : e === "deferred" ? 1 : 0;
 }
@@ -48,10 +59,11 @@ function toPiExposure(e: Exposure): ToolExposure {
 export function widestSkillExposure(
 	states: readonly SkillServer[],
 	exposures: ReadonlyMap<string, Exposure>,
+	predicate: (state: SkillServer) => boolean = hasSkills,
 ): Exposure {
 	let best: Exposure = "hidden";
 	for (const state of states) {
-		if (state.status !== "connected" || state.enabled === false || !hasSkills(state)) continue;
+		if (state.status !== "connected" || state.enabled === false || !predicate(state)) continue;
 		const e = exposures.get(state.name) ?? "codemode";
 		if (exposureRank(e) > exposureRank(best)) best = e;
 	}
@@ -83,23 +95,36 @@ export function createServerSkillsClient(
 }
 
 export class SkillTools {
+	readonly #pi: ExtensionAPI;
+	readonly #states: () => SkillServer[];
+	readonly #exposures: ReadonlyMap<string, Exposure>;
 	#lastExposure: Exposure | undefined;
+	#lastDirExposure: Exposure | undefined;
 
 	constructor(
-		private readonly pi: ExtensionAPI,
-		private readonly states: () => SkillServer[],
-		private readonly exposures: ReadonlyMap<string, Exposure>,
-	) {}
+		pi: ExtensionAPI,
+		states: () => SkillServer[],
+		exposures: ReadonlyMap<string, Exposure>,
+	) {
+		this.#pi = pi;
+		this.#states = states;
+		this.#exposures = exposures;
+	}
 
 	ensure(): void {
-		const next = widestSkillExposure(this.states(), this.exposures);
+		this.ensureCore();
+		this.ensureDir();
+	}
+
+	private ensureCore(): void {
+		const next = widestSkillExposure(this.#states(), this.#exposures, hasSkills);
 		if (next === this.#lastExposure || (this.#lastExposure === undefined && next === "hidden")) return;
 		const wasDirect = this.#lastExposure === "direct";
 		this.#lastExposure = next;
 		const exposure = toPiExposure(next);
 		const annotations = { readOnlyHint: true };
 
-		this.pi.registerTool({
+		this.#pi.registerTool({
 			name: "list_mcp_skills",
 			label: "List MCP Skills",
 			description:
@@ -112,7 +137,7 @@ export class SkillTools {
 			annotations,
 			execute: (_id, params) => this.list(params),
 		});
-		this.pi.registerTool({
+		this.#pi.registerTool({
 			name: "read_mcp_skill",
 			label: "Read MCP Skill",
 			description:
@@ -129,7 +154,7 @@ export class SkillTools {
 			annotations,
 			execute: (_id, params) => this.readSkill(params),
 		});
-		this.pi.registerTool({
+		this.#pi.registerTool({
 			name: "read_mcp_skill_file",
 			label: "Read MCP Skill File",
 			description:
@@ -150,12 +175,43 @@ export class SkillTools {
 
 		if (wasDirect && exposure !== "direct") {
 			const drop = new Set<string>(SKILL_TOOL_NAMES);
-			this.pi.setActiveTools(this.pi.getActiveTools().filter((n) => !drop.has(n)));
+			this.#pi.setActiveTools(this.#pi.getActiveTools().filter((n) => !drop.has(n)));
+		}
+	}
+
+	private ensureDir(): void {
+		const next = widestSkillExposure(this.#states(), this.#exposures, hasSkillDirectoryRead);
+		if (next === this.#lastDirExposure || (this.#lastDirExposure === undefined && next === "hidden")) return;
+		const wasDirect = this.#lastDirExposure === "direct";
+		this.#lastDirExposure = next;
+		const exposure = toPiExposure(next);
+
+		this.#pi.registerTool({
+			name: "read_mcp_skill_directory",
+			label: "Read MCP Skill Directory",
+			description: "List manifest-verified child URIs under a skill directory (SEP-2640 resources/directory/read).",
+			parameters: {
+				type: "object",
+				properties: {
+					server: { type: "string" },
+					skillUri: { type: "string" },
+					dirUri: { type: "string" },
+				},
+				required: ["server", "skillUri", "dirUri"],
+			},
+			exposure,
+			annotations: { readOnlyHint: true },
+			execute: (_id, params) => this.readDir(params),
+		});
+
+		if (wasDirect && exposure !== "direct") {
+			const drop = new Set<string>(SKILL_DIR_TOOL_NAMES);
+			this.#pi.setActiveTools(this.#pi.getActiveTools().filter((n) => !drop.has(n)));
 		}
 	}
 
 	private server(name: string): SkillServer & { skillsClient: SkillsClient } {
-		const state = this.states().find((s) => s.name === name);
+		const state = this.#states().find((s) => s.name === name);
 		if (!state?.skillsClient || state.status !== "connected" || state.enabled === false) {
 			throw new Error(`MCP server "${name}" does not have an active skills client`);
 		}
@@ -167,7 +223,7 @@ export class SkillTools {
 		if (server !== undefined && typeof server !== "string") throw new Error("server must be a string");
 		const targets = typeof server === "string"
 			? [this.server(server)]
-			: this.states().filter((s): s is SkillServer & { skillsClient: SkillsClient } =>
+			: this.#states().filter((s): s is SkillServer & { skillsClient: SkillsClient } =>
 					s.status === "connected" && s.enabled !== false && Boolean(s.skillsClient) && hasSkills(s),
 				);
 		const skills: Array<Record<string, unknown>> = [];
@@ -232,6 +288,29 @@ export class SkillTools {
 			content: [{ type: "text", text: offloaded.text }],
 			details: { server, skillUri, fileUri, sha256: read.value.file.sha256 },
 			structuredContent: { server, skillUri, fileUri, sha256: read.value.file.sha256, text: read.value.text },
+		};
+	}
+
+	private async readDir(params: Record<string, unknown>): Promise<ToolResult> {
+		const server = params.server;
+		const skillUri = params.skillUri;
+		const dirUri = params.dirUri;
+		if (typeof server !== "string" || typeof skillUri !== "string" || typeof dirUri !== "string") {
+			throw new Error("server, skillUri, and dirUri are required");
+		}
+		const state = this.server(server);
+		if (!state.skillsClient.isKnownSkill(skillUri)) {
+			const got = await state.skillsClient.get(skillUri);
+			if (got.kind !== "ok") throw new Error(`skills/get failed: ${got.kind}`);
+		}
+		const res = await state.skillsClient.readDirectory(skillUri, dirUri);
+		if (res.kind !== "ok") throw new Error(`resources/directory/read failed: ${res.kind}`);
+		const payload = { server, skillUri, dirUri, uris: [...res.value.uris] };
+		const offloaded = await offloadText(JSON.stringify(payload, null, 2));
+		return {
+			content: [{ type: "text", text: offloaded.text }],
+			details: { server, skillUri, dirUri },
+			structuredContent: payload,
 		};
 	}
 }

@@ -9,6 +9,12 @@
 
 import { homedir } from "node:os";
 import { join } from "node:path";
+import {
+	canonicalServerCardUrl,
+	discoverCard,
+	discoverFromDomain,
+	reconcileWithDiscover,
+} from "@jangmanj/mcp/ext-server-cards";
 import { configuredExposuresOf, McpBridge, sanitizeNamePart, type ServerState } from "./bridge.ts";
 import {
 	agentDir,
@@ -17,16 +23,26 @@ import {
 	serverKey,
 	type ResolvedServerConfig,
 } from "./config.ts";
+import { EVENT_TOOL_NAMES } from "./events.ts";
 import type { ExtensionAPI, McpServerEntry, ModelRegistryLike, SessionContext, Ui } from "./pi-api.ts";
-import { RESOURCE_TOOL_NAMES } from "./resources.ts";
-import { SKILL_TOOL_NAMES } from "./skills.ts";
+import { PROMPT_TOOL_NAMES, renderPromptToPiContent } from "./prompts.ts";
+import { RESOURCE_SUB_TOOL_NAMES, RESOURCE_TOOL_NAMES } from "./resources.ts";
+import { SKILL_DIR_TOOL_NAMES, SKILL_TOOL_NAMES } from "./skills.ts";
 import { TASK_TOOL_NAMES } from "./tasks.ts";
 
 const MCP_SERVERS_SECTION = "mcp_servers";
 const MCP_SKILLS_SECTION = "mcp_skills";
 const MAX_SERVER_DESCRIPTION_CHARS = 250;
 const MAX_SERVERS_SECTION_CHARS = 4096;
-const META_TOOL_SET = new Set<string>([...RESOURCE_TOOL_NAMES, ...SKILL_TOOL_NAMES, ...TASK_TOOL_NAMES]);
+const META_TOOL_SET = new Set<string>([
+	...RESOURCE_TOOL_NAMES,
+	...RESOURCE_SUB_TOOL_NAMES,
+	...SKILL_TOOL_NAMES,
+	...SKILL_DIR_TOOL_NAMES,
+	...TASK_TOOL_NAMES,
+	...EVENT_TOOL_NAMES,
+	...PROMPT_TOOL_NAMES,
+]);
 
 /** Tolerantly unwrap pi.getMcpServers() / mcp_servers_change event shapes. */
 export function registeredServersOf(x: unknown): Map<string, McpServerEntry> {
@@ -192,13 +208,41 @@ export default function (pi: ExtensionAPI) {
 						if (!name) return fail("usage: /mcp events <name>");
 						return json(bridge.eventsStatus(name));
 					}
+					case "subscribe": {
+						if (!name || !rest[1]) return fail("usage: /mcp subscribe <name> <event> [jsonArgs]");
+						const evArgs = rest[2] ? (JSON.parse(rest.slice(2).join(" ")) as Record<string, unknown>) : undefined;
+						return json(
+							await bridge.subscribeEvent(name, {
+								name: rest[1],
+								...(evArgs !== undefined ? { arguments: evArgs } : {}),
+							}),
+						);
+					}
+					case "unsubscribe": {
+						if (!name || !rest[1]) return fail("usage: /mcp unsubscribe <name> <event> [jsonArgs]");
+						const evArgs = rest[2] ? (JSON.parse(rest.slice(2).join(" ")) as Record<string, unknown>) : undefined;
+						return json({ removed: bridge.unsubscribeEvent(name, rest[1], evArgs) });
+					}
 					case "prompts":
 						if (!name) return fail("usage: /mcp prompts <name>");
 						return json(await bridge.promptsList(name));
 					case "prompt": {
 						if (!name || !rest[1]) return fail("usage: /mcp prompt <name> <prompt> [jsonArgs]");
-						const promptArgs = rest[2] ? (JSON.parse(rest[2]) as Record<string, string>) : {};
-						return json(await bridge.promptGet(name, rest[1], promptArgs));
+						const promptArgs = rest[2] ? (JSON.parse(rest.slice(2).join(" ")) as Record<string, string>) : {};
+						const promptResult = await bridge.promptGet(name, rest[1], promptArgs);
+						const content = await renderPromptToPiContent(promptResult);
+						if (pi.sendUserMessage) {
+							pi.sendUserMessage(content, { deliverAs: "followUp" });
+							ctx.ui.notify(`mcp "${name}": sent prompt "${rest[1]}"`, "info");
+						} else if (pi.sendMessage) {
+							pi.sendMessage(
+								{ customType: "mcp-prompt", content, display: true, details: { server: name, prompt: rest[1] } },
+								{ triggerTurn: true, deliverAs: "followUp" },
+							);
+						} else {
+							return json(promptResult);
+						}
+						return;
 					}
 					case "resources":
 						if (!name) return fail("usage: /mcp resources <name>");
@@ -211,8 +255,25 @@ export default function (pi: ExtensionAPI) {
 						ctx.ui.notify(await bridge.skillRead(name, rest[1]), "info");
 						return;
 					case "task": {
-						if (!name || !rest[1]) return fail("usage: /mcp task <name> <taskId> [cancel]");
-						return json(await bridge.taskState(name, rest[1], rest[2] === "cancel"));
+						if (!name || !rest[1]) return fail("usage: /mcp task <name> <taskId> [get|cancel|update]");
+						const action = rest[2] === "cancel" ? "cancel" : rest[2] === "update" ? "update" : "get";
+						return json(await bridge.taskState(name, rest[1], action));
+					}
+					case "card": {
+						if (!name) return fail("usage: /mcp card <url-or-domain> [serverName]");
+						const cards = name.includes("://")
+							? [await discoverCard(name.endsWith("/server-card") || name.endsWith(".json") ? name : canonicalServerCardUrl(name))]
+							: await discoverFromDomain(name);
+						const targetServer = rest[1] ? bridge.get(rest[1]) : undefined;
+						if (targetServer?.capabilities && cards[0]) {
+							const reconciled = reconcileWithDiscover(cards[0], {
+								supportedVersions: ["2026-07-28"],
+								capabilities: targetServer.capabilities,
+								...(targetServer.instructions ? { instructions: targetServer.instructions } : {}),
+							} as never);
+							return json({ cards: cards.map((c) => c.card), mismatches: reconciled.mismatches });
+						}
+						return json({ cards: cards.map((c) => c.card) });
 					}
 					case "enable":
 					case "disable": {
@@ -261,7 +322,7 @@ export default function (pi: ExtensionAPI) {
 					}
 					default:
 						ctx.ui.notify(
-							"Usage: /mcp [list] | reconnect|login|logout <name> | tools|events|prompts|resources <name> | prompt <name> <prompt> [jsonArgs] | task <name> <taskId> [cancel] | enable|disable <name> | exposure <name> <value> [toolPattern]",
+							"Usage: /mcp [list] | reconnect|login|logout <name> | tools|events|prompts|resources|skills <name> | subscribe|unsubscribe <name> <event> [jsonArgs] | prompt <name> <prompt> [jsonArgs] | task <name> <taskId> [get|cancel|update] | card <url|domain> [server] | enable|disable <name> | exposure <name> <value> [toolPattern]",
 							"info",
 						);
 				}
