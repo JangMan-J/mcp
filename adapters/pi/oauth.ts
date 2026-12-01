@@ -137,7 +137,7 @@ async function startFixedRedirect(redirectUri: string): Promise<{ close: () => v
 	server.requestTimeout = 10_000;
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);
-		server.listen(Number(url.port || 80), "127.0.0.1", resolve);
+		server.listen(Number(url.port || 80), url.hostname === "[::1]" ? "::1" : "127.0.0.1", resolve);
 	});
 	return {
 		close: () => {

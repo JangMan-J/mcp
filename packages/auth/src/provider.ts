@@ -129,7 +129,9 @@ export class OAuthAuthorization implements AuthProvider {
     if (!Number.isSafeInteger(this.stepUpLimit) || this.stepUpLimit < 0) fail('invalid-step-up-limit');
     secureUrl(options.resource, options.allowInsecureDev);
     this.#resource = canonicalResource(options.resource, options.preserveTrailingSlash);
-    this.#redirect = secureUrl(options.redirectUri, options.allowInsecureDev);
+    // RFC 8252 §7.3 / OAuth 2.1 §1.5 / MCP 2026-07-28 Communication Security:
+    // redirect URIs MUST be HTTPS or http:// loopback (127.0.0.1, [::1], localhost).
+    this.#redirect = secureUrl(options.redirectUri, true);
     if (this.#redirect.hash || [...this.#redirect.searchParams.keys()].some((key) => ['code', 'error', 'iss', 'state'].includes(key))) fail('invalid-redirect-uri');
     this.#fetch = options.fetch ?? new SafeFetch({ allowInsecureDev: options.allowInsecureDev ?? false });
     this.#store = options.credentials ?? new MemoryCredentialStore();

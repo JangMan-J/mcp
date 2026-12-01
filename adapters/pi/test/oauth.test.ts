@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { McpBridge } from "../bridge.ts";
 import type { ResolvedServerConfig } from "../config.ts";
-import { FileCredentialStore } from "../oauth.ts";
+import { createOAuthProvider, FileCredentialStore } from "../oauth.ts";
 import type { ExtensionAPI, ToolDefinition } from "../pi-api.ts";
 // @ts-expect-error plain-JS fixture
 import { startOAuthMcpServer } from "./fixtures/oauth-server.mjs";
@@ -250,4 +250,18 @@ describe("McpBridge OAuth flow", () => {
 		},
 		30_000,
 	);
+
+	it("createOAuthProvider accepts RFC 8252 loopback callback for HTTPS servers without allowInsecureAuth", async () => {
+		dir = mkdtempSync(join(tmpdir(), "mcp-ext-oauth-"));
+		const handle = await createOAuthProvider({
+			config: httpConfig("https://mcp.example.test/mcp"),
+			store: new FileCredentialStore(join(dir, "auth.json")),
+			interactive: () => false,
+		});
+		try {
+			expect(handle.provider.contextId()).toBe("anonymous");
+		} finally {
+			handle.closeRedirect();
+		}
+	});
 });

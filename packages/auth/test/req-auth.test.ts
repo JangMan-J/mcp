@@ -121,6 +121,21 @@ it('[AUTH-URL-1] permits HTTP authorization endpoints only on loopback with expl
   await expect(endpoint('as.test', { allowInsecureDev: true })).rejects.toThrow('invalid-url');
 });
 
+it('[AUTH-URL-1] permits RFC 8252 HTTP loopback redirect URIs without allowInsecureDev while still rejecting non-loopback HTTP', () => {
+  const resource = 'https://mcp.test/mcp';
+  for (const redirectUri of [
+    'http://127.0.0.1:4321/callback',
+    'http://[::1]:4321/callback',
+    'http://localhost:4321/callback',
+  ]) {
+    expect(() => new OAuthAuthorization({ resource, redirectUri })).not.toThrow();
+    expect(() => new OAuthAuthorization({ resource, redirectUri, allowInsecureDev: false })).not.toThrow();
+  }
+  expect(() => new OAuthAuthorization({ resource, redirectUri: 'http://client.test/callback' })).toThrow('invalid-url');
+  expect(() => new OAuthAuthorization({ resource, redirectUri: 'http://client.test/callback', allowInsecureDev: true })).toThrow('invalid-url');
+  expect(() => new OAuthAuthorization({ resource: 'http://127.0.0.1:8080/mcp', redirectUri: 'http://127.0.0.1:4321/callback' })).toThrow('invalid-url');
+});
+
 it('[AUTH-RES-1] sends the root PRM identifier for authorization, code exchange, and refresh', async () => {
   const resource = 'https://mcp.test';
   const issuer = 'https://as.test/tenant';
@@ -132,7 +147,6 @@ it('[AUTH-RES-1] sends the root PRM identifier for authorization, code exchange,
   const auth = new OAuthAuthorization({
     resource,
     redirectUri,
-    allowInsecureDev: true,
     clock: { now: () => now },
     skewMs: 0,
     registrations: { [issuer]: { clientId: 'fixture-client', redirectUris: [redirectUri] } },
@@ -223,7 +237,7 @@ function dcrHarness(options: { methods?: string[]; registrationEndpoint?: unknow
     return new Response('nope', { status: 404 });
   } };
   const redirectUri = options.redirectUri ?? 'https://client.test/callback';
-  const make = () => new OAuthAuthorization({ resource, redirectUri, fetch: fetcher, allowInsecureDev: redirectUri.startsWith('http:'),
+  const make = () => new OAuthAuthorization({ resource, redirectUri, fetch: fetcher,
     ...(options.dcr === false ? {} : { dynamicRegistration: { clientName: 'Test Client', softwareId: 'sw-1' } }),
     credentials: { get: async k => store.get(k), set: async (k, v) => { store.set(k, v); }, delete: async k => { store.delete(k); } },
     consent: { request: async () => ({ decision: 'accept' as const }) },
