@@ -102,7 +102,7 @@ describe("McpBridge against a real stdio server", () => {
 
 			const state = b.get("fake");
 			expect(state?.status).toBe("connected");
-			expect(state?.toolCount).toBe(3);
+			expect(state?.toolCount).toBe(5);
 			expect(state?.description).toBe("Fake test server.");
 
 			const echo = tools.get("mcp__fake__echo");
@@ -154,6 +154,56 @@ describe("McpBridge against a real stdio server", () => {
 				/not connected/,
 			);
 			bridge = undefined; // already closed
+		},
+		20_000,
+	);
+
+	it(
+		"[SESS-2] reuses the ResultCache across reconnects to the same endpoint and retires it on endpoint change",
+		async () => {
+			const { pi } = fakePi();
+			const b = makeBridge(pi);
+			b.sync(new Map([["fake", stdioConfig()]]));
+			await b.waitForPending();
+			const firstCache = b.get("fake")?.resultCache;
+			expect(firstCache).toBeDefined();
+
+			await b.reconnect("fake");
+			expect(b.get("fake")?.status).toBe("connected");
+			expect(b.get("fake")?.resultCache).toBe(firstCache);
+
+			// Same server name, different command args: a different endpoint retires the cache.
+			b.sync(new Map([["fake", stdioConfig({ args: [fixture, "--other"] })]]));
+			await b.waitForPending();
+			expect(b.get("fake")?.status).toBe("connected");
+			expect(b.get("fake")?.resultCache).toBeDefined();
+			expect(b.get("fake")?.resultCache).not.toBe(firstCache);
+		},
+		20_000,
+	);
+
+	it(
+		"[SESS-3] tracks state handles from tool results and forgets them on destroy",
+		async () => {
+			const { pi, tools } = fakePi();
+			const b = makeBridge(pi);
+			b.sync(new Map([["fake", stdioConfig()]]));
+			await b.waitForPending();
+
+			const create = tools.get("mcp__fake__create_basket");
+			await create?.execute("c1", {}, undefined, undefined, {});
+			expect(b.handles.list()).toEqual([
+				expect.objectContaining({ server: "fake", tool: "create_basket", field: "basket_id", value: "bsk_test1" }),
+			]);
+
+			// Compaction dropped the minting result: the handle is re-injected into context.
+			const injected = b.injectStateHandles([{ role: "user", content: "summary without the id" }]);
+			expect(JSON.stringify(injected)).toContain("bsk_test1");
+
+			const destroy = tools.get("mcp__fake__destroy_basket");
+			await destroy?.execute("c2", { basket_id: "bsk_test1" }, undefined, undefined, {});
+			expect(b.handles.size).toBe(0);
+			expect(b.injectStateHandles([{ role: "user", content: "summary" }])).toBeUndefined();
 		},
 		20_000,
 	);

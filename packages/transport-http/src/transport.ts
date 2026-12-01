@@ -39,6 +39,9 @@ export const DEFAULT_LISTEN_IDLE_MS = 120_000;
 const META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
 const META_PROGRESS_TOKEN = "io.modelcontextprotocol/progressToken";
 const META_SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId";
+// SESS-1 (SEP-2567 sessionless MCP): Mcp-Session-Id is removed from the
+// protocol. It is never sent, inbound values are ignored (never stored or
+// echoed), and caller-supplied copies are refused.
 const FORBIDDEN_OUTBOUND = new Set(["mcp-session-id", "last-event-id"]);
 
 export interface HttpTransportOptions {
@@ -989,7 +992,7 @@ export class HttpTransport implements Transport {
       }
       headers.set(k, v);
     }
-    // Hard guarantee for the wire scan: these are never emitted.
+    // Hard guarantee for the wire scan (SESS-1): these are never emitted.
     headers.delete("Mcp-Session-Id");
     headers.delete("Last-Event-ID");
     return headers;

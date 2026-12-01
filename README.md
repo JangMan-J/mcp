@@ -305,6 +305,11 @@ const ops = createOps(client);
 
 - This library targets **MCP 2026-07-28** (stateless, per-request `_meta`). Older servers
   are detected and diagnosed via era probing; it is not a full 2025-style `initialize` client.
+- Sessionless (SEP-2567): `Mcp-Session-Id` is never sent, and inbound values are ignored.
+  List caching is connection-independent: pass an existing `ResultCache` as
+  `StatefulClient({ resultCache })` to reuse cached lists across reconnects (TTL and
+  `list_changed` still invalidate). Stateful workflows use explicit state handles —
+  ordinary string IDs returned by `create_*` tools and passed back as arguments.
 - Node **>= 22.19**, ESM-first (CJS `require(esm)` works on supported Node versions).
 - Roots, sampling, and logging are deprecated upstream and intentionally not implemented.
 
@@ -367,7 +372,9 @@ Beyond tools and push events, it covers built-in MCP parity: `list_mcp_resources
 tool updates, `/mcp events|prompts|prompt|resources|task|enable|disable|exposure`
 subcommands, MRTR elicitation through Pi's UI, task handles with `tasks/get`
 and `tasks/cancel`, 20 KB middle-out text truncation with temp-file offload,
-and a rotating `$PI_CODING_AGENT_DIR/mcp.log`.
+and a rotating `$PI_CODING_AGENT_DIR/mcp.log`. List caches survive reconnects to the
+same endpoint, and explicit state handles returned by tools (SEP-2567) are tracked and
+re-injected into context when compaction drops the tool result that minted them.
 
 OAuth works out of the box for HTTP servers without a static `Authorization` header: the
 first 401 marks the server "needs sign-in" in `/mcp`, and `/mcp login <name>` runs the

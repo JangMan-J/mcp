@@ -43,6 +43,7 @@ import {
 	type PiMcpEventsHandle,
 } from "./events.ts";
 import { canonicalResource, createOAuthProvider, FileCredentialStore, openSystemBrowser } from "./oauth.ts";
+import { HandleTracker, injectStateHandles, isDestroyTool } from "./handles.ts";
 import type { EventDeliveryMode, ExtensionAPI, ToolAnnotations, ToolDefinition, ToolExposure, ToolResult, Ui } from "./pi-api.ts";
 import { PromptTools } from "./prompts.ts";
 import { ResourceTools } from "./resources.ts";
@@ -63,8 +64,10 @@ export interface ServerState {
 	instructions?: string | undefined;
 	client?: McpClient | undefined;
 	ops?: Ops | undefined;
-	/** Per-connection SEP-2549 ResultCache (ttlMs/cacheScope). */
+	/** SEP-2549 ResultCache (ttlMs/cacheScope), reused across reconnects (SESS-2). */
 	resultCache?: ResultCache | undefined;
+	/** Endpoint identity the retained resultCache belongs to; a change retires it. */
+	cacheEndpoint?: string | undefined;
 	/** Shared SEP-2663 TasksRuntime for this connection. */
 	tasksRuntime?: TasksRuntime | undefined;
 	/** Set when the server rejected unauthenticated requests. */
@@ -99,6 +102,13 @@ export interface ServerState {
 
 export function sanitizeNamePart(s: string): string {
 	return s.replace(/[^A-Za-z0-9_]/g, "_");
+}
+
+/** Endpoint identity for cache reuse across reconnects (SESS-2). */
+function endpointOf(config: ResolvedServerConfig): string {
+	return config.kind === "stdio"
+		? JSON.stringify(["stdio", config.command, config.args ?? [], config.cwd ?? null])
+		: JSON.stringify(["http", config.url]);
 }
 
 function shortHash(s: string): string {
@@ -248,6 +258,8 @@ export class McpBridge {
 	private readonly notify: BridgeOptions["notify"];
 	private readonly waitMs: number;
 	private readonly states = new Map<string, ServerState>();
+	/** SEP-2567 explicit state handles observed in tool results (SESS-3). */
+	readonly handles = new HandleTracker();
 	private readonly pending = new Map<string, Promise<void>>();
 	private readonly credentials: FileCredentialStore | undefined;
 	private readonly credentialStorePath: string | undefined;
@@ -333,6 +345,14 @@ export class McpBridge {
 		this.warnedUnreachable = false;
 		this.eventCursors.clear();
 		this.seenEventIds.clear();
+	}
+
+	/**
+	 * `pi.on("context")` hook (SESS-3): re-inject state handles that compaction
+	 * dropped from the retained transcript. Undefined means "no change".
+	 */
+	injectStateHandles(messages: readonly unknown[]): unknown[] | undefined {
+		return injectStateHandles(messages, this.handles);
 	}
 
 	/** Start connecting every enabled server in the background; mark the rest. */
@@ -531,7 +551,8 @@ export class McpBridge {
 		const eventsHandle = state.eventsHandle;
 		state.client = undefined;
 		state.ops = undefined;
-		state.resultCache = undefined;
+		// SESS-2: the ResultCache survives teardown; lists are session-independent
+		// (SEP-2567) and stay valid for the same endpoint + auth principal.
 		state.tasksRuntime = undefined;
 		state.eventsHandle = undefined;
 		state.skillsClient = undefined;
@@ -626,10 +647,18 @@ export class McpBridge {
 		const { config } = state;
 		try {
 			const { client, eventsExtension } = await this.buildClient(config, state);
+			// SESS-2 (SEP-2567): reuse the cache across reconnects to the same
+			// endpoint; a different command/URL means a different server.
+			const endpoint = endpointOf(config);
+			if (state.cacheEndpoint !== endpoint) {
+				state.resultCache = undefined;
+				state.cacheEndpoint = endpoint;
+			}
 			const stateful = new StatefulClient({
 				request: (method, params, opts) => client.request(method, params, opts),
 				serverRef: state.name,
 				cache: { now: () => Date.now() },
+				...(state.resultCache !== undefined ? { resultCache: state.resultCache } : {}),
 				...elicitationOptions(this.ui, state.name),
 				maxRounds: 8,
 			});
@@ -1038,6 +1067,12 @@ export class McpBridge {
 			}
 		}
 		if (outcome.kind === "task-handle") return taskHandleResult(state, toolName, outcome);
+		if (outcome.kind === "ok") {
+			// SESS-3 (SEP-2567): track explicit state handles minted by this result;
+			// a successful destroy-style call consumes the handles it was passed.
+			this.handles.observe(serverName, toolName, outcome.value.structuredContent);
+			if (isDestroyTool(toolName)) this.handles.forgetValues(params);
+		}
 		return this.outcomeToResult(serverName, toolName, outcome);
 	}
 

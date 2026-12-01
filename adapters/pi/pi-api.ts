@@ -156,6 +156,7 @@ export interface ExtensionAPI {
 	on(event: "before_agent_start", handler: (event: BeforeAgentStartEvent, ctx: SessionContext) => unknown): void;
 	on(event: "turn_start", handler: (event: unknown, ctx: SessionContext) => unknown): void;
 	on(event: "tool_call", handler: (event: ToolCallEvent, ctx: SessionContext) => unknown): void;
+	on(event: "context", handler: (event: { messages: unknown[] }, ctx: SessionContext) => unknown): void;
 	on(event: "mcp_servers_change", handler: (event: McpServersChangeEvent, ctx: SessionContext) => unknown): void;
 	registerTool(definition: ToolDefinition): void;
 	registerCommand(name: string, definition: CommandDefinition): void;

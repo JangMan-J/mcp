@@ -111,6 +111,39 @@ describe("HttpTransport request construction", () => {
     expect(wire).not.toContain("last-event-id");
   });
 
+  it("[SESS-1] ignores an inbound Mcp-Session-Id from a legacy server and never echoes it", async () => {
+    const { fetchPort, calls } = capture((call) =>
+      jsonResponse(
+        200,
+        { jsonrpc: "2.0", id: (call.json as { id: unknown }).id, result: { resultType: "complete", ok: true } },
+        { "mcp-session-id": "legacy-session-abc123" },
+      ),
+    );
+    const t = new HttpTransport({ url: URL1, fetchPort });
+    await run(t, req(1, "tools/list"));
+    await run(t, req(2, "tools/call", { name: "echo", arguments: {} }));
+    expect(calls).toHaveLength(2);
+    for (const c of calls) {
+      expect(JSON.stringify(c.headers).toLowerCase()).not.toContain("mcp-session-id");
+      expect(c.body).not.toContain("legacy-session-abc123");
+    }
+  });
+
+  it("[SESS-1] refuses a caller-supplied Mcp-Session-Id extra header", async () => {
+    const { fetchPort, calls } = capture((call) =>
+      jsonResponse(200, { jsonrpc: "2.0", id: (call.json as { id: unknown }).id, result: { resultType: "complete" } }),
+    );
+    const t = new HttpTransport({
+      url: URL1,
+      fetchPort,
+      extraHeaders: { "Mcp-Session-Id": "smuggled", "X-Ok": "1" },
+    });
+    await run(t, req(1, "tools/list"));
+    expect(calls[0]!.headers["mcp-session-id"]).toBeUndefined();
+    expect(calls[0]!.headers["x-ok"]).toBe("1");
+    expect(t.diagnosticsSnapshot().some((d) => d.message.includes("forbidden outbound header"))).toBe(true);
+  });
+
   it("derives Mcp-Name for resources/read (uri) and prompts/get, base64-encodes non-ASCII (HTTP-HDR-3/ENC-3)", async () => {
     const { fetchPort, calls } = capture((call) =>
       jsonResponse(200, { jsonrpc: "2.0", id: (call.json as { id: unknown }).id, result: { resultType: "complete" } }),

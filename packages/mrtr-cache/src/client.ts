@@ -33,6 +33,13 @@ export interface StatefulClientOptions extends MrtrOptions {
   serverRef: string;
   auth?: Pick<AuthProvider, "contextId">;
   cache?: CacheOptions;
+  /**
+   * Reuse an existing ResultCache across connections (SESS-2). SEP-2567 makes
+   * list endpoints session-independent, so a cached list stays valid for the
+   * same serverRef + auth principal after a reconnect; only TTL expiry and
+   * list_changed invalidation retire it. When set, `cache` options are ignored.
+   */
+  resultCache?: ResultCache;
   subscriptions?: Omit<ListenOptions, "serverRef" | "cache">;
   activeSpan?: () => TelemetrySpan | undefined;
 }
@@ -41,7 +48,7 @@ export class StatefulClient {
   readonly subscriptions?: SubscriptionManager;
   readonly mrtr: MrtrSession;
   constructor(options: StatefulClientOptions) {
-    this.cache = new ResultCache(options.cache);
+    this.cache = options.resultCache ?? new ResultCache(options.cache);
     if (options.subscriptions)
       this.subscriptions = new SubscriptionManager({
         ...options.subscriptions,

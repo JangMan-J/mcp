@@ -27,6 +27,20 @@ const TOOLS = [
 		description: "Name needing sanitization",
 		inputSchema: { type: "object", properties: {} },
 	},
+	{
+		name: "create_basket",
+		description: "Create a basket; returns a basket_id handle (SEP-2567)",
+		inputSchema: { type: "object", properties: {} },
+	},
+	{
+		name: "destroy_basket",
+		description: "Destroy a basket by handle",
+		inputSchema: {
+			type: "object",
+			properties: { basket_id: { type: "string" } },
+			required: ["basket_id"],
+		},
+	},
 ];
 
 const rl = createInterface({ input: process.stdin });
@@ -78,6 +92,13 @@ rl.on("line", (line) => {
 				reply({ content: [{ type: "text", text: "boom" }], isError: true });
 			} else if (name === "weird.name/x") {
 				reply({ content: [{ type: "text", text: "weird ok" }] });
+			} else if (name === "create_basket") {
+				reply({
+					content: [{ type: "text", text: "Created basket bsk_test1" }],
+					structuredContent: { basket_id: "bsk_test1" },
+				});
+			} else if (name === "destroy_basket") {
+				reply({ content: [{ type: "text", text: `Destroyed ${args?.basket_id ?? "?"}` }] });
 			} else {
 				fail(-32602, `unknown tool: ${name}`);
 			}

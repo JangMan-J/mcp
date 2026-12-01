@@ -8,8 +8,8 @@ Requirement IDs (e.g. `WIRE-CANCEL-1`) appear in source comments where a
 normative spec behavior is implemented, and in tests that pin it. An ID cited by
 no test is either on the explicit exemption list (technical debt) or a CI failure.
 
-- Source requirement IDs: **107**
-- Cited by at least one test: **75**
+- Source requirement IDs: **109**
+- Cited by at least one test: **77**
 - Exempt (uncited, grandfathered): **32**
 
 ## packages/core
@@ -67,6 +67,7 @@ no test is either on the explicit exemption list (technical debt) or a CI failur
 |---|---|---|---|
 | EDGE-27 | Aborts when the underlying transport closes or fails (EDGE-27); reason may be a TransportFailure. | `packages/mrtr-cache/src/mrtr.ts:22` | `packages/mrtr-cache/test/req-edge-27.test.ts` |
 | LIM-SUB-1 | Local cap on concurrent (non-ended) listen streams (LIM-SUB-1). Default 8. | `packages/mrtr-cache/src/subscriptions.ts:56` | `packages/mrtr-cache/test/req-lim-sub.test.ts` |
+| SESS-2 | Reuse an existing ResultCache across connections (SESS-2). SEP-2567 makes | `packages/mrtr-cache/src/client.ts:37` | `packages/mrtr-cache/test/req-sess.test.ts` |
 
 ## packages/ops
 
@@ -108,28 +109,29 @@ no test is either on the explicit exemption list (technical debt) or a CI failur
 
 | ID | Requirement (excerpt) | Source | Tests |
 |---|---|---|---|
-| AUTH-HTTP-1 | // Auth challenges (AUTH-HTTP-1/2): 401 always; 403 only with insufficient_scope. | `packages/transport-http/src/transport.ts:435` | — (exempt) |
-| EDGE-20 | this.emit("violation", "SSE data is not valid JSON (EDGE-20); event dropped"); | `packages/transport-http/src/transport.ts:751` | `packages/transport-http/test/req-edge-b.test.ts` |
-| EDGE-21 | this.emit("violation", "HTTP 200 with empty body for a request (EDGE-21)"); | `packages/transport-http/src/transport.ts:595` | `packages/transport-http/test/req-edge-b.test.ts` |
+| AUTH-HTTP-1 | // Auth challenges (AUTH-HTTP-1/2): 401 always; 403 only with insufficient_scope. | `packages/transport-http/src/transport.ts:438` | — (exempt) |
+| EDGE-20 | this.emit("violation", "SSE data is not valid JSON (EDGE-20); event dropped"); | `packages/transport-http/src/transport.ts:754` | `packages/transport-http/test/req-edge-b.test.ts` |
+| EDGE-21 | this.emit("violation", "HTTP 200 with empty body for a request (EDGE-21)"); | `packages/transport-http/src/transport.ts:598` | `packages/transport-http/test/req-edge-b.test.ts` |
 | HTTP-CASE-1 | Case-insensitive lookup in a plain header record (HTTP-CASE-1). Values stay case-sensitive. | `packages/transport-http/src/headers.ts:48` | `packages/transport-http/test/headers.test.ts` `packages/transport-http/test/req-http-a.test.ts` |
-| HTTP-HDR-3 | // Mcp-Name (HTTP-HDR-3 + SEP-3415 + SEP-2663) | `packages/transport-http/src/transport.ts:950` | `packages/transport-http/test/transport.test.ts` |
-| HTTP-LIMIT-1 | export const DEFAULT_MAX_JSON_BYTES = 64 * 1024 * 1024; // HTTP-LIMIT-1 | `packages/transport-http/src/transport.ts:34` `packages/transport-http/src/transport.ts:1033` | `packages/transport-http/test/req-http-b.test.ts` `packages/transport-http/test/transport.test.ts` |
+| HTTP-HDR-3 | // Mcp-Name (HTTP-HDR-3 + SEP-3415 + SEP-2663) | `packages/transport-http/src/transport.ts:953` | `packages/transport-http/test/transport.test.ts` |
+| HTTP-LIMIT-1 | export const DEFAULT_MAX_JSON_BYTES = 64 * 1024 * 1024; // HTTP-LIMIT-1 | `packages/transport-http/src/transport.ts:34` `packages/transport-http/src/transport.ts:1036` | `packages/transport-http/test/req-http-b.test.ts` `packages/transport-http/test/transport.test.ts` |
 | HTTP-LIMIT-3 | export const DEFAULT_MAX_SSE_STREAM_BYTES = 64 * 1024 * 1024; // HTTP-LIMIT-3 | `packages/transport-http/src/transport.ts:35` | `packages/transport-http/test/req-http-b.test.ts` |
-| HTTP-NOGET-1 | method: "POST", // POST only: never GET/DELETE (HTTP-NOGET-1) | `packages/transport-http/src/transport.ts:332` | — (exempt) |
-| HTTP-NOTIF-1 | // Extension notifications only: same version/method headers, expect 202 (HTTP-NOTIF-1). | `packages/transport-http/src/transport.ts:171` | `packages/transport-http/test/req-http-a.test.ts` |
-| HTTP-PARAM-2 | continue; // HTTP-PARAM-2 | `packages/transport-http/src/transport.ts:892` | — (exempt) |
-| HTTP-PARAM-4 | // Mcp-Param-* mirroring (HTTP-PARAM-4/5 + SEP-3415) | `packages/transport-http/src/transport.ts:959` | — (exempt) |
-| HTTP-PARAM-5 | Annotated params cached from the most recent tools/list (HTTP-PARAM-5). | `packages/transport-http/src/transport.ts:142` | `packages/transport-http/test/req-http-a.test.ts` `packages/transport-http/test/transport.test.ts` |
-| HTTP-PARAM-6 | // HTTP-PARAM-6: refresh tools/list (or events/list), rebuild headers, retry once with a new id. | `packages/transport-http/src/transport.ts:222` | `packages/transport-http/test/transport.test.ts` |
-| HTTP-REQ-2 | this.emit("violation", "JSON-RPC batch array rejected (HTTP-REQ-2)"); | `packages/transport-http/src/transport.ts:623` | — (exempt) |
+| HTTP-NOGET-1 | method: "POST", // POST only: never GET/DELETE (HTTP-NOGET-1) | `packages/transport-http/src/transport.ts:335` | — (exempt) |
+| HTTP-NOTIF-1 | // Extension notifications only: same version/method headers, expect 202 (HTTP-NOTIF-1). | `packages/transport-http/src/transport.ts:174` | `packages/transport-http/test/req-http-a.test.ts` |
+| HTTP-PARAM-2 | continue; // HTTP-PARAM-2 | `packages/transport-http/src/transport.ts:895` | — (exempt) |
+| HTTP-PARAM-4 | // Mcp-Param-* mirroring (HTTP-PARAM-4/5 + SEP-3415) | `packages/transport-http/src/transport.ts:962` | — (exempt) |
+| HTTP-PARAM-5 | Annotated params cached from the most recent tools/list (HTTP-PARAM-5). | `packages/transport-http/src/transport.ts:145` | `packages/transport-http/test/req-http-a.test.ts` `packages/transport-http/test/transport.test.ts` |
+| HTTP-PARAM-6 | // HTTP-PARAM-6: refresh tools/list (or events/list), rebuild headers, retry once with a new id. | `packages/transport-http/src/transport.ts:225` | `packages/transport-http/test/transport.test.ts` |
+| HTTP-REQ-2 | this.emit("violation", "JSON-RPC batch array rejected (HTTP-REQ-2)"); | `packages/transport-http/src/transport.ts:626` | — (exempt) |
 | HTTP-SSE-1 | if (line.startsWith(":")) return undefined; // comment / keep-alive (HTTP-SSE-1) | `packages/transport-http/src/sse.ts:115` | — (exempt) |
-| HTTP-SSE-2 | this.emit("violation", "ignored non-message SSE event (HTTP-SSE-2)"); | `packages/transport-http/src/transport.ts:743` | `packages/transport-http/test/req-http-b.test.ts` |
-| HTTP-SSE-3 | if (!value.includes("\0")) this.lastId = value; // parsed, discarded by transport (HTTP-SSE-3) | `packages/transport-http/src/sse.ts:138` `packages/transport-http/src/transport.ts:746` | — (exempt) |
-| HTTP-SSE-4 | this.emit("violation", "server sent an independent JSON-RPC request on the SSE stream (HTTP-SSE-4)"); | `packages/transport-http/src/transport.ts:765` | — (exempt) |
-| HTTP-SSE-5 | this.emit("violation", "dropped unrelated SSE notification (HTTP-SSE-5)"); | `packages/transport-http/src/transport.ts:771` | — (exempt) |
-| HTTP-SSE-6 | // Final response should terminate the stream: cancel body, ignore later events (HTTP-SSE-6). | `packages/transport-http/src/transport.ts:787` | `packages/transport-http/test/req-http-b.test.ts` |
-| HTTP-SSE-7 | this.emit("violation", "second response for same id on SSE stream (HTTP-SSE-7)"); | `packages/transport-http/src/transport.ts:783` | `packages/transport-http/test/req-http-b.test.ts` |
-| HTTP-SSE-8 | if (method === "subscriptions/listen") return false; // HTTP-SSE-8 | `packages/transport-http/src/transport.ts:823` | `packages/transport-http/test/req-http-b.test.ts` |
+| HTTP-SSE-2 | this.emit("violation", "ignored non-message SSE event (HTTP-SSE-2)"); | `packages/transport-http/src/transport.ts:746` | `packages/transport-http/test/req-http-b.test.ts` |
+| HTTP-SSE-3 | if (!value.includes("\0")) this.lastId = value; // parsed, discarded by transport (HTTP-SSE-3) | `packages/transport-http/src/sse.ts:138` `packages/transport-http/src/transport.ts:749` | — (exempt) |
+| HTTP-SSE-4 | this.emit("violation", "server sent an independent JSON-RPC request on the SSE stream (HTTP-SSE-4)"); | `packages/transport-http/src/transport.ts:768` | — (exempt) |
+| HTTP-SSE-5 | this.emit("violation", "dropped unrelated SSE notification (HTTP-SSE-5)"); | `packages/transport-http/src/transport.ts:774` | — (exempt) |
+| HTTP-SSE-6 | // Final response should terminate the stream: cancel body, ignore later events (HTTP-SSE-6). | `packages/transport-http/src/transport.ts:790` | `packages/transport-http/test/req-http-b.test.ts` |
+| HTTP-SSE-7 | this.emit("violation", "second response for same id on SSE stream (HTTP-SSE-7)"); | `packages/transport-http/src/transport.ts:786` | `packages/transport-http/test/req-http-b.test.ts` |
+| HTTP-SSE-8 | if (method === "subscriptions/listen") return false; // HTTP-SSE-8 | `packages/transport-http/src/transport.ts:826` | `packages/transport-http/test/req-http-b.test.ts` |
+| SESS-1 | // SESS-1 (SEP-2567 sessionless MCP): Mcp-Session-Id is removed from the | `packages/transport-http/src/transport.ts:42` `packages/transport-http/src/transport.ts:995` | `packages/transport-http/test/transport.test.ts` |
 
 ## packages/transport-stdio
 
