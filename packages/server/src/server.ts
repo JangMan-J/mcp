@@ -5,6 +5,7 @@ import {
 	ServerError,
 	type EventsServer,
 	type Obj,
+	type PushChannel,
 	type SubscriptionsServer,
 	type TaskCenter,
 } from "@mcp/server-events";
@@ -191,6 +192,16 @@ export class McpServer {
 
 	#complete(result: Obj, cache?: CacheHints): Obj {
 		return complete(result, cache, this.#options.serverInfo);
+	}
+
+	/**
+	 * Dispatch subscriptions/listen or events/stream on the host's channel.
+	 * Validate before sending notifications; acknowledge a listen before attaching tasks.
+	 * The host maps ServerError and closes the channel if setup fails.
+	 * @experimental Stub: hosts still dispatch streams themselves.
+	 */
+	openStream(_request: JsonRpcRequest, _channel: PushChannel): void {
+		throw new ServerError(-32601, "stream dispatch is not implemented");
 	}
 
 	/** Validate _meta (and SEP-2663 taskIds client capability) on long-lived stream requests. */

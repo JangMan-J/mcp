@@ -48,6 +48,8 @@ export interface ActiveEventSubscription {
 	readonly lastError?: string;
 }
 
+export type EventUnsubscribeTarget = { name: string; arguments?: Record<string, unknown> } | { id: number };
+
 export interface EventSubscribeRequest {
 	readonly name: string;
 	readonly arguments?: Record<string, unknown>;
@@ -178,7 +180,7 @@ export interface PiMcpEventsHandle {
 	list(cursor?: string): Promise<{ events: EventDescriptor[]; nextCursor?: string }>;
 	listAll(): Promise<EventDescriptor[]>;
 	subscribe(req: EventSubscribeRequest): Promise<{ status: "subscribed" | "already_subscribed"; subscription: ActiveEventSubscription }>;
-	unsubscribe(target: { name: string; arguments?: Record<string, unknown> } | { id: number }): boolean;
+	unsubscribe(target: EventUnsubscribeTarget): boolean;
 	subscriptions(): ActiveEventSubscription[];
 	poll(req: {
 		name: string;
@@ -537,7 +539,7 @@ export class ServerEventsManager implements PiMcpEventsHandle {
 		return { status: "subscribed", subscription: this.toPublic(sub) };
 	}
 
-	unsubscribe(target: { name: string; arguments?: Record<string, unknown> } | { id: number }): boolean {
+	unsubscribe(target: EventUnsubscribeTarget): boolean {
 		if ("id" in target) {
 			for (const [key, sub] of this.#subsByKey) {
 				if (sub.id === target.id) return this.#removeSub(key);
@@ -732,7 +734,7 @@ async function jsonToolResult(value: unknown): Promise<ToolResult> {
 
 export interface EventToolsCallbacks {
 	onSubscribed?(server: string, req: EventSubscribeRequest): void;
-	onUnsubscribed?(server: string, target: { name: string; arguments?: Record<string, unknown> } | { id: number }): void;
+	onUnsubscribed?(server: string, target: EventUnsubscribeTarget): void;
 }
 
 export class EventTools {
