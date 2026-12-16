@@ -83,17 +83,14 @@ export class TaskCenter {
 	}
 
 	requestInput(taskId: string, inputRequests: NonNullable<TaskState["inputRequests"]>): TaskState {
-		this.#state(taskId);
 		return this.#set(taskId, { status: "input_required", inputRequests });
 	}
 
 	complete(taskId: string, result: Obj): TaskState {
-		this.#state(taskId);
 		return this.#set(taskId, { status: "completed", result });
 	}
 
 	fail(taskId: string, error: Obj): TaskState {
-		this.#state(taskId);
 		return this.#set(taskId, { status: "failed", error });
 	}
 
@@ -113,8 +110,10 @@ export class TaskCenter {
 	}
 
 	#set(taskId: string, patch: Partial<TaskState>): TaskState {
+		const current = this.#state(taskId);
+		if (TERMINAL.has(current.status)) return current;
 		const state = {
-			...this.#state(taskId),
+			...current,
 			...patch,
 			taskId,
 			lastUpdatedAt: new Date(this.#clock.now()).toISOString(),

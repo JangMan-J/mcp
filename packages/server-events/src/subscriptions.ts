@@ -1,3 +1,4 @@
+import type { TaskCenter } from "./tasks.js";
 import { notification, object, ServerError, type Obj, type PushChannel } from "./types.js";
 
 export interface SubscriptionCapabilities {
@@ -38,19 +39,17 @@ export class SubscriptionsServer {
 		return { ...core };
 	}
 
-	listen(channel: PushChannel, params: Obj): void {
+	listen(channel: PushChannel, params: Obj, tasks?: TaskCenter): void {
 		if (params.notifications !== undefined && !object(params.notifications)) {
 			throw new ServerError(-32602, "expected notifications to be an object");
 		}
 		const requested = object(params.notifications) ? params.notifications : {};
 		const granted: Listener["granted"] = {};
-		const offered: Obj = {};
 		const kinds = ["tools", "prompts", "resources", "events"] as const;
 		for (const kind of kinds) {
 			const key = `${kind}ListChanged` as const;
 			if (requested[key] !== true) continue;
 			if (this.#capabilities[kind]?.listChanged === true) {
-				offered[key] = true;
 				granted[key] = true;
 			}
 		}
@@ -58,19 +57,16 @@ export class SubscriptionsServer {
 			const uris = requested.resourceSubscriptions.filter((u): u is string => typeof u === "string");
 			if (this.#capabilities.resources?.subscribe === true) {
 				granted.resourceSubscriptions = [...new Set(uris)];
-				offered.resourceSubscriptions = granted.resourceSubscriptions;
 			}
 		}
-		if (Array.isArray(requested.taskIds) && this.#capabilities.tasks !== false) {
+		if (tasks && Array.isArray(requested.taskIds) && this.#capabilities.tasks !== false) {
 			const ids = [...new Set(requested.taskIds.filter((id): id is string => typeof id === "string" && id !== ""))];
-			if (ids.length > 0) {
-				granted.taskIds = ids;
-				offered.taskIds = ids;
-			}
+			if (ids.length > 0) granted.taskIds = ids;
 		}
 		this.#listeners.set(channel.id, { channel, granted });
 		// Ack is always the first message on a listen stream; unsupported types are omitted (2026-07-28).
-		channel.notify(notification("notifications/subscriptions/acknowledged", { notifications: offered }, channel.id));
+		channel.notify(notification("notifications/subscriptions/acknowledged", { notifications: granted }, channel.id));
+		if (granted.taskIds) tasks?.attach(channel, granted.taskIds);
 		channel.onClose(() => this.#listeners.delete(channel.id));
 	}
 

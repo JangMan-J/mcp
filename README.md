@@ -28,7 +28,7 @@ try {
     console.log(event.eventId, event.data);
   }
 
-  // Standard MCP subscriptions: tools/prompts/resources list_changed, resource updates.
+  // Standard MCP subscriptions: list_changed, resource updates, and opted-in events/taskIds.
   const changes = connection.listen({ tools: true });
   await changes.acknowledged;
   for await (const change of changes.events) {
@@ -53,8 +53,27 @@ console.log(result.content);
 ```
 
 `tools.list()` / `tools.call()` return values or throw `McpOutcomeError`. For the full
-protocol surface (MRTR, tasks, uncertain writes), use `connection.ops` directly and
+protocol surface (MRTR, uncertain writes), use `connection.ops` directly and
 match on `Outcome.kind`.
+
+Enable tasks or skills explicitly to declare their client extensions and run
+`server/discover` during setup (also after reconnect):
+
+```ts
+import { TaskHandle } from "@jangmanj/mcp/client";
+
+const connection = await connect({ http: { url: "https://example.test/mcp" }, tasks: true, skills: true });
+const outcome = await connection.tasks!.call("long_job", { input: "..." });
+if (outcome instanceof TaskHandle) {
+  const changes = connection.listen({ taskIds: [outcome.id], events: true });
+  await changes.acknowledged;
+  console.log(await outcome.get());
+}
+const skills = await connection.skills!.listAll();
+```
+
+`connection.serverCard()` fetches the canonical `server-card` URL for an HTTP endpoint
+without sending MCP credentials; its metadata never grants protocol capabilities.
 
 HTTP servers use `http:` instead of `stdio:`:
 
@@ -160,8 +179,9 @@ server.registerPrompt({ name: "reply", handler: () => ({ messages: [] }) });
 // prompts/get, completion/complete, server/discover, events/*, tasks/*):
 const result = await server.handleRequest(msg); // throws ServerError(code) for the host to map
 
-// Long-lived streams still use host channels:
-// subscriptions.listen(channel, params) / server.events?.stream(channel, params)
+// openStream validates and dispatches subscriptions/listen and events/stream to a
+// PushChannel. HttpServerHost and StdioServerHost supply channels and framing.
+// server.openStream(request, channel);
 ```
 
 Included: deterministic pagination with opaque cursors, required `resultType`
@@ -312,6 +332,10 @@ const ops = createOps(client);
   ordinary string IDs returned by `create_*` tools and passed back as arguments.
 - Node **>= 22.19**, ESM-first (CJS `require(esm)` works on supported Node versions).
 - Roots, sampling, and logging are deprecated upstream and intentionally not implemented.
+- MCP Apps (`ui://` interactive HTML) is not implemented as a renderer or bridge.
+  The library carries protocol resources and tools; a host needs its own sandboxed
+  iframe, postMessage bridge, consent policy, and capability enforcement before
+  exposing app UI.
 
 ## Subpath exports
 

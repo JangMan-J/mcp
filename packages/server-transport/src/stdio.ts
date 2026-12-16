@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import type { JsonRpcNotification, JsonRpcRequest, RequestId } from "@mcp/core";
-import type { McpServer } from "@mcp/server";
+import { isStreamMethod, type McpServer } from "@mcp/server";
 import { ServerError, type Obj } from "@mcp/server-events";
 import { classifyInboundJson, errorResponse, HostChannel, resultResponse } from "./channel.js";
 
@@ -49,7 +49,7 @@ export class StdioServerHost {
 				continue;
 			}
 			const request = classified.msg;
-			if (request.method === "subscriptions/listen" || request.method === "events/stream") {
+			if (isStreamMethod(request.method)) {
 				this.#openStream(request);
 				continue;
 			}
@@ -113,24 +113,7 @@ export class StdioServerHost {
 			},
 		);
 		try {
-			this.#server.validateStreamRequest(request);
-			if (request.method === "subscriptions/listen") {
-				const subscriptions = this.#server.subscriptions;
-				if (!subscriptions) throw new ServerError(-32601, "subscriptions unavailable");
-				const reqParams = (request.params ?? {}) as Obj;
-				subscriptions.listen(channel, reqParams);
-				const notifFilter = typeof reqParams.notifications === "object" && reqParams.notifications !== null
-					? (reqParams.notifications as Obj)
-					: undefined;
-				const taskIds = Array.isArray(notifFilter?.taskIds)
-					? notifFilter.taskIds.filter((id): id is string => typeof id === "string")
-					: undefined;
-				if (taskIds && taskIds.length > 0) this.#server.tasks?.attach(channel, taskIds);
-			} else {
-				const events = this.#server.events;
-				if (!events) throw new ServerError(-32601, "events unavailable");
-				events.stream(channel, (request.params ?? {}) as Obj);
-			}
+			this.#server.openStream(request, channel);
 			this.#channels.set(request.id, channel);
 		} catch (error) {
 			channel.close();

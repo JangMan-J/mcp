@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { JsonRpcNotification, JsonRpcRequest } from "@mcp/core";
-import type { McpServer } from "@mcp/server";
+import { isStreamMethod, type McpServer } from "@mcp/server";
 import { object, ServerError, type Obj } from "@mcp/server-events";
 import { extractAtPath, isPlainHeaderSafe, validateXmcpHeaderSchema } from "@mcp/transport-http";
 import { bearerChallenge, type BearerAuthenticator } from "./auth.js";
@@ -252,28 +252,21 @@ export class HttpServerHost {
 			this.#json(res, 400, errorResponse(classified.id, new ServerError(classified.code, classified.message)));
 			return;
 		}
+		try {
+			this.#validateRequestHeaders(req, classified.msg);
+		} catch (error) {
+			const id = classified.kind === "notification" ? null : classified.msg.id;
+			this.#json(res, 400, errorResponse(id, error));
+			return;
+		}
 		if (classified.kind === "notification") {
-			try {
-				this.#validateNotificationHeaders(req, classified.msg);
-			} catch (error) {
-				this.#json(res, 400, errorResponse(null, error));
-				return;
-			}
 			this.#options.server.handleNotification(classified.msg);
 			res.writeHead(202).end();
 			return;
 		}
-
 		const request = classified.msg;
 		const id = request.id;
-		try {
-			this.#validateRequestHeaders(req, request);
-		} catch (error) {
-			this.#json(res, 400, errorResponse(id, error));
-			return;
-		}
-
-		if (request.method === "subscriptions/listen" || request.method === "events/stream") {
+		if (isStreamMethod(request.method)) {
 			this.#openStream(request, res);
 			return;
 		}
@@ -305,21 +298,7 @@ export class HttpServerHost {
 		res.end(JSON.stringify(errorResponse(null, new ServerError(-32601, "method not allowed"))));
 	}
 
-	#validateNotificationHeaders(req: IncomingMessage, msg: JsonRpcNotification): void {
-		const methodHeader = req.headers["mcp-method"];
-		if (methodHeader !== undefined && methodHeader !== msg.method) {
-			throw new ServerError(-32020, "Mcp-Method header does not match notification method");
-		}
-		const params = (msg.params ?? {}) as Obj;
-		const meta = object(params._meta) ? params._meta : undefined;
-		const bodyPv = meta?.["io.modelcontextprotocol/protocolVersion"];
-		const hdrPv = req.headers["mcp-protocol-version"];
-		if (typeof bodyPv === "string" && hdrPv !== bodyPv) {
-			throw new ServerError(-32020, "MCP-Protocol-Version header does not match _meta protocolVersion");
-		}
-	}
-
-	#validateRequestHeaders(req: IncomingMessage, request: JsonRpcRequest): void {
+	#validateRequestHeaders(req: IncomingMessage, request: JsonRpcRequest | JsonRpcNotification): void {
 		const params = (request.params ?? {}) as Obj;
 		const meta = object(params._meta) ? params._meta : undefined;
 		const version = req.headers["mcp-protocol-version"];
@@ -335,6 +314,7 @@ export class HttpServerHost {
 			throw new ServerError(-32020, "MCP-Protocol-Version header does not match _meta protocolVersion");
 		}
 
+		if (!("id" in request)) return;
 		if (NAME_HEADER_METHODS.has(request.method)) {
 			const rawName = req.headers["mcp-name"];
 			if (typeof rawName !== "string" || rawName === "") {
@@ -450,22 +430,7 @@ export class HttpServerHost {
 		);
 
 		try {
-			this.#options.server.validateStreamRequest(request);
-			if (request.method === "subscriptions/listen") {
-				const subscriptions = this.#options.server.subscriptions;
-				if (!subscriptions) throw new ServerError(-32601, "subscriptions unavailable");
-				const reqParams = (request.params ?? {}) as Obj;
-				subscriptions.listen(channel, reqParams);
-				const notifFilter = object(reqParams.notifications) ? reqParams.notifications : undefined;
-				const taskIds = Array.isArray(notifFilter?.taskIds)
-					? notifFilter.taskIds.filter((id): id is string => typeof id === "string")
-					: undefined;
-				if (taskIds && taskIds.length > 0) this.#options.server.tasks?.attach(channel, taskIds);
-			} else {
-				const events = this.#options.server.events;
-				if (!events) throw new ServerError(-32601, "events unavailable");
-				events.stream(channel, (request.params ?? {}) as Obj);
-			}
+			this.#options.server.openStream(request, channel);
 		} catch (error) {
 			channel.close();
 			this.#json(res, this.#errorHttpStatus(error), errorResponse(request.id, error));

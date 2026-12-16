@@ -14,12 +14,16 @@ export interface ListenFilter {
   prompts?: boolean;
   resources?: boolean;
   resourceUris?: readonly string[];
+  events?: boolean;
+  taskIds?: readonly string[];
 }
 export interface GrantedFilter {
   toolsListChanged?: true;
   promptsListChanged?: true;
   resourcesListChanged?: true;
   resourceSubscriptions?: string[];
+  eventsListChanged?: true;
+  taskIds?: string[];
 }
 export interface Acknowledgment {
   granted: GrantedFilter;
@@ -58,8 +62,9 @@ export interface ListenOptions {
   maxAttemptsPerMinute?: number;
   reconnect?: "never" | "on-abrupt";
   diagnostic?: Diagnostic;
+  onTask?: (notification: JsonRpcNotification) => void;
 }
-const kinds = ["tools", "prompts", "resources"] as const;
+const kinds = ["tools", "prompts", "resources", "events"] as const;
 const key = (k: (typeof kinds)[number]) => `${k}ListChanged` as const;
 function subset(requested: GrantedFilter, offered: Obj, accepted: boolean) {
   const f: GrantedFilter = {};
@@ -67,17 +72,18 @@ function subset(requested: GrantedFilter, offered: Obj, accepted: boolean) {
     const n = key(k);
     if (requested[n] && (offered[n] === true) === accepted) f[n] = true;
   }
-  const uris = requested.resourceSubscriptions?.filter(
-    (u) =>
-      (Array.isArray(offered.resourceSubscriptions) &&
-        offered.resourceSubscriptions.includes(u)) === accepted,
-  );
-  if (uris?.length) f.resourceSubscriptions = uris;
+  for (const field of ["resourceSubscriptions", "taskIds"] as const) {
+    const values = offered[field];
+    const granted = new Set(Array.isArray(values) ? values : []);
+    const matches = requested[field]?.filter(value => granted.has(value) === accepted);
+    if (matches?.length) f[field] = matches;
+  }
   return f;
 }
 function grantedMethod(n: string, params: Obj, f: GrantedFilter) {
   return (
     kinds.some((k) => n === `notifications/${k}/list_changed` && f[key(k)]) ||
+    (n === "notifications/tasks" && typeof params.taskId === "string" && f.taskIds?.includes(params.taskId)) ||
     (n === "notifications/resources/updated" &&
       typeof params.uri === "string" &&
       f.resourceSubscriptions?.includes(params.uri))
@@ -221,6 +227,7 @@ class Listener implements Subscription {
       return;
     }
     this.watchdog();
+    if (n.method === "notifications/tasks") this.opt.onTask?.(n);
     this.opt.cache?.notification(this.opt.serverRef, n.method, p);
     this.events.push({ method: n.method, params: p });
   }
@@ -314,6 +321,7 @@ export class SubscriptionManager {
         throw RangeError("too many subscription URIs");
       filter.resourceSubscriptions = [...new Set(f.resourceUris)];
     }
+    if (f.taskIds?.length) filter.taskIds = [...new Set(f.taskIds)];
     if (this.listeners.size >= (this.options.maxListenStreams ?? 8))
       throw RangeError("too many concurrent listen streams");
     return new Listener(this, this.options, filter);

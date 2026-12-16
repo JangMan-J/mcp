@@ -23,8 +23,15 @@ import {
 import { HttpTransport, type HttpTransportOptions } from "@mcp/transport-http";
 import { StdioTransport, type StdioTransportOptions } from "@mcp/transport-stdio";
 import { createEventsExtension } from "@mcp/ext-events";
+import { createSkillsExtension, SkillsClient, type SkillsClientOptions } from "@mcp/ext-skills";
+import { canonicalServerCardUrl, discoverCard, type DiscoverCardOptions, type ParsedServerCard } from "@mcp/ext-server-cards";
 import {
 	SubscriptionManager,
+	createTasksExtension,
+	TaskHandle,
+	type TasksOptions,
+	type TasksRuntime,
+	type TasksExtension,
 	type ListenFilter,
 	type Subscription,
 } from "@mcp/mrtr-cache";
@@ -41,6 +48,12 @@ export interface ConnectBaseOptions {
 	readonly discover?: boolean;
 	/** Declare the events extension and expose connection.events. Default true. */
 	readonly events?: boolean;
+	/** Enable task handles and task notifications. Probes server/discover. */
+	readonly tasks?: boolean | Pick<TasksOptions, "store" | "elicitation">;
+	/** Enable verified skill reads. Probes server/discover. */
+	readonly skills?: boolean | Pick<SkillsClientOptions, "approval" | "cache" | "allowDynamic">;
+	/** Additional protocol extensions, registered on each new client. */
+	readonly extensions?: McpClientOptions["extensions"];
 	/**
 	 * Rebuild the connection and retry once after a dropped connection
 	 * (connect/closed/stream-broken/process-exit). Requires a transport factory
@@ -63,10 +76,19 @@ export interface SimpleTools {
 	call(name: string, args?: unknown, opts?: ToolCallOptions): Promise<ToolCallResult>;
 }
 
+export interface ConnectedTasks extends Pick<TasksRuntime, "resume" | "resumeAll"> {
+	/** A server may return either an immediate result or a task handle. */
+	call(name: string, args?: unknown, opts?: ToolCallOptions): Promise<ToolCallResult | TaskHandle>;
+}
+
 export interface Connection {
 	readonly client: McpClient;
 	readonly ops: Ops;
 	readonly tools: SimpleTools;
+	readonly tasks: ConnectedTasks | undefined;
+	readonly skills: SkillsClient | undefined;
+	/** Fetch the public card for the configured HTTP endpoint, without forwarding MCP credentials. */
+	serverCard(options?: DiscoverCardOptions): Promise<ParsedServerCard>;
 	/** Push-based event subscriptions (events extension). */
 	readonly events: Events;
 	/** Standard MCP subscriptions/listen (list_changed, resource updates). */
@@ -82,6 +104,16 @@ class ConnectionImpl implements Connection {
 	#current: { client: McpClient; ops: Ops };
 	readonly #options: ConnectOptions;
 	readonly events: EventsFacade;
+	readonly tasks: ConnectedTasks | undefined;
+	skills: SkillsClient | undefined;
+	readonly #taskExtension: TasksExtension | undefined;
+	#capabilities: Record<string, unknown> = {};
+
+	async serverCard(options?: DiscoverCardOptions): Promise<ParsedServerCard> {
+		if (!("http" in this.#options)) throw new Error("Server cards require an HTTP endpoint");
+		return discoverCard(canonicalServerCardUrl(this.#options.http.url), options);
+	}
+
 	#binding: "stdio" | "http" = "http";
 	#manager: SubscriptionManager | undefined;
 	readonly #subscriptions = new Set<Subscription>();
@@ -90,6 +122,26 @@ class ConnectionImpl implements Connection {
 		this.#options = options;
 		this.#current = this.#build();
 		this.events = new EventsFacade(this);
+		if (options.tasks) {
+			// Handles keep their store and follow the current transport across reconnects.
+			const runtime = createTasksExtension({
+				...(typeof options.tasks === "object" ? options.tasks : {}),
+				serverKey: this.client.server.key,
+				request: (method, params, opts) => this.client.request(method, params, opts),
+				peerCapabilities: () => this.#capabilities,
+				automaticNotifications: false,
+			});
+			this.#taskExtension = runtime;
+			this.tasks = {
+				resume: id => runtime.resume(id),
+				resumeAll: () => runtime.resumeAll(),
+				call: async (name, args, opts) => {
+					const outcome = await this.#call(name, args, opts);
+					if (outcome.kind === "task-handle" && outcome.handle instanceof TaskHandle) return outcome.handle;
+					return unwrapOutcome(outcome);
+				},
+			};
+		}
 	}
 
 	get client(): McpClient {
@@ -109,7 +161,10 @@ class ConnectionImpl implements Connection {
 	}
 
 	listen(filter: ListenFilter): Subscription {
+		if (filter.taskIds?.length && !this.tasks) throw new Error("Enable tasks to subscribe to task updates");
+		if (filter.events && this.#options.events === false) throw new Error("Events are disabled");
 		this.#manager ??= new SubscriptionManager({
+			onTask: notification => this.#taskExtension?.notify(notification),
 			open: (method, params) => this.client.openStream(method, params),
 			binding: this.#binding,
 			serverRef: this.client.server.key,
@@ -133,9 +188,11 @@ class ConnectionImpl implements Connection {
 		const client = new McpClient({
 			transport,
 			server,
-			...(this.#options.events === false
-				? {}
-				: { extensions: [createEventsExtension({ enabled: true })] }),
+			extensions: [
+				...(this.#options.events === false ? [] : [createEventsExtension({ enabled: true })]),
+				...(this.#options.skills ? [createSkillsExtension()] : []),
+				...(this.#options.extensions ?? []),
+			],
 			...(this.#options.clientInfo !== undefined ? { clientInfo: this.#options.clientInfo } : {}),
 			...(this.#options.idGenerator !== undefined ? { idGenerator: this.#options.idGenerator } : {}),
 			...(this.#options.timeoutMs !== undefined
@@ -145,9 +202,34 @@ class ConnectionImpl implements Connection {
 		return { client, ops: createOps(client) };
 	}
 
+	/** Prepare the replacement before exposing it to callers or retiring the previous client. */
+	async initialize(next = this.#current): Promise<void> {
+		const { client } = next;
+		const { discover, tasks, skills } = this.#options;
+		try {
+			if (this.#taskExtension) client.use(this.#taskExtension);
+			if (discover || tasks || skills) {
+				const result = unwrapOutcome(await client.discover());
+				this.#capabilities = result.capabilities;
+				this.events.setCapabilities(result.capabilities);
+			}
+			if (skills) {
+				this.skills = new SkillsClient({
+					...(typeof skills === "object" ? skills : {}),
+					client,
+					capabilities: this.#capabilities,
+				});
+			}
+			this.#current = next;
+		} catch (error) {
+			await client.close().catch(() => {});
+			throw error;
+		}
+	}
+
 	async reconnect(): Promise<void> {
 		const previous = this.#current;
-		this.#current = this.#build();
+		await this.initialize(this.#build());
 		this.#manager?.reconnected();
 		try {
 			await previous.client.close({ graceMs: 500 });
@@ -168,37 +250,32 @@ class ConnectionImpl implements Connection {
 			const outcome = await this.ops.tools.listAll();
 			return unwrapOutcome(outcome).items;
 		},
-		call: async (name, args, opts): Promise<ToolCallResult> => {
-			let outcome = await this.ops.tools.call(name, args, opts);
-			if (
-				this.#options.reconnectOnDrop &&
-				outcome.kind === "transport-failure" &&
-				RETRY_KINDS.has(outcome.failure.kind) &&
-				!(opts?.signal?.aborted ?? false)
-			) {
-				await this.reconnect();
-				outcome = await this.ops.tools.call(name, args, opts);
-			}
-			return unwrapOutcome(outcome);
-		},
+		call: async (name, args, opts) => unwrapOutcome(await this.#call(name, args, opts)),
 	};
+
+	async #call(name: string, args?: unknown, opts?: ToolCallOptions) {
+		const outcome = await this.ops.tools.call(name, args, opts);
+		if (
+			this.#options.reconnectOnDrop &&
+			outcome.kind === "transport-failure" &&
+			RETRY_KINDS.has(outcome.failure.kind) &&
+			!opts?.signal?.aborted
+		) {
+			await this.reconnect();
+			return this.ops.tools.call(name, args, opts);
+		}
+		return outcome;
+	}
 }
 
 /** Connect to an MCP server over stdio, streamable HTTP, or a custom transport. */
 export async function connect(options: ConnectOptions): Promise<Connection> {
 	const connection = new ConnectionImpl(options);
-	if (options.discover) {
-		try {
-			const discovered = unwrapOutcome(await connection.client.discover());
-			connection.events.setCapabilities(discovered.capabilities);
-		} catch (error) {
-			await connection.close().catch(() => {});
-			throw error;
-		}
-	}
+	await connection.initialize();
 	return connection;
 }
 
+export { TaskHandle };
 export { McpOutcomeError, unwrapOutcome } from "@mcp/core";
 export type { ToolCallOptions, ToolCallResult, ToolEntry } from "@mcp/ops";
 export type { Events, EventSubscription, EventsPollResult } from "./events.js";

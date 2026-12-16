@@ -66,7 +66,7 @@ no test is either on the explicit exemption list (technical debt) or a CI failur
 | ID | Requirement (excerpt) | Source | Tests |
 |---|---|---|---|
 | EDGE-27 | Aborts when the underlying transport closes or fails (EDGE-27); reason may be a TransportFailure. | `packages/mrtr-cache/src/mrtr.ts:22` | `packages/mrtr-cache/test/req-edge-27.test.ts` |
-| LIM-SUB-1 | Local cap on concurrent (non-ended) listen streams (LIM-SUB-1). Default 8. | `packages/mrtr-cache/src/subscriptions.ts:56` | `packages/mrtr-cache/test/req-lim-sub.test.ts` |
+| LIM-SUB-1 | Local cap on concurrent (non-ended) listen streams (LIM-SUB-1). Default 8. | `packages/mrtr-cache/src/subscriptions.ts:60` | `packages/mrtr-cache/test/req-lim-sub.test.ts` |
 | SESS-2 | Reuse an existing ResultCache across connections (SESS-2). SEP-2567 makes | `packages/mrtr-cache/src/client.ts:37` | `packages/mrtr-cache/test/req-sess.test.ts` |
 
 ## packages/ops

@@ -98,6 +98,8 @@ export interface TasksOptions {
   peerCapabilities?: Obj | (() => Obj);
   elicitation?: ElicitationOptions;
   request?: RequestFn;
+  /** Disable raw extension delivery when a subscription manager filters grants first. */
+  automaticNotifications?: boolean;
 }
 
 const meta = (method: string) => ({
@@ -496,9 +498,9 @@ export class TasksExtension extends TasksRuntime implements Extension {
     const resultReg = host.registerResultType("task", (r) => this.accept(r));
     let notifReg: Disposable | undefined;
     try {
-      notifReg = host.onNotification?.("notifications/tasks", (n) => {
-        this.notify(n);
-      });
+      if (this.opts.automaticNotifications !== false) {
+        notifReg = host.onNotification?.("notifications/tasks", (n) => this.notify(n));
+      }
     } catch (err) {
       resultReg.dispose();
       throw err;

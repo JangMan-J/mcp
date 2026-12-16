@@ -12,6 +12,8 @@
   "dependencies": {
     "@mcp/core": "*",
     "@mcp/ext-events": "*",
+    "@mcp/ext-server-cards": "*",
+    "@mcp/ext-skills": "*",
     "@mcp/mrtr-cache": "*",
     "@mcp/ops": "*",
     "@mcp/transport-http": "*",

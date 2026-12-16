@@ -76,6 +76,10 @@ export interface McpServerOptions {
 	readonly onComplete?: CompletionHandler;
 }
 
+export function isStreamMethod(method: string): boolean {
+	return method === "subscriptions/listen" || method === "events/stream";
+}
+
 /** Wrap a TaskCenter state as a task-handle result (resultType "task"). */
 export function taskResult(state: Obj): Obj {
 	return { resultType: "task", ...state };
@@ -198,10 +202,22 @@ export class McpServer {
 	 * Dispatch subscriptions/listen or events/stream on the host's channel.
 	 * Validate before sending notifications; acknowledge a listen before attaching tasks.
 	 * The host maps ServerError and closes the channel if setup fails.
-	 * @experimental Stub: hosts still dispatch streams themselves.
 	 */
-	openStream(_request: JsonRpcRequest, _channel: PushChannel): void {
-		throw new ServerError(-32601, "stream dispatch is not implemented");
+	openStream(request: JsonRpcRequest, channel: PushChannel): void {
+		this.validateStreamRequest(request);
+		const params = (request.params ?? {}) as Obj;
+		switch (request.method) {
+			case "subscriptions/listen":
+				if (!this.subscriptions) throw new ServerError(-32601, "subscriptions unavailable");
+				this.subscriptions.listen(channel, params, this.tasks);
+				return;
+			case "events/stream":
+				if (!this.events) throw new ServerError(-32601, "events unavailable");
+				this.events.stream(channel, params);
+				return;
+			default:
+				throw new ServerError(-32601, `not a stream method: ${request.method}`);
+		}
 	}
 
 	/** Validate _meta (and SEP-2663 taskIds client capability) on long-lived stream requests. */
@@ -232,8 +248,10 @@ export class McpServer {
 
 	/** Abort an in-flight request. The host should suppress its response. */
 	cancel(requestId: RequestId): void {
+		const active = this.#inFlight.get(requestId);
+		if (!active) return;
 		this.#cancelled.add(requestId);
-		this.#inFlight.get(requestId)?.abort();
+		active.abort();
 	}
 
 	wasCancelled(requestId: RequestId): boolean {
@@ -243,8 +261,9 @@ export class McpServer {
 	/** Handle one ordinary JSON-RPC request; throws ServerError for the host to map. */
 	async handleRequest(msg: JsonRpcRequest): Promise<Obj> {
 		const ac = new AbortController();
+		// Completed requests do not reserve their IDs for future cancellations.
+		this.#cancelled.delete(msg.id);
 		this.#inFlight.set(msg.id, ac);
-		if (this.#cancelled.has(msg.id)) ac.abort();
 		try {
 			return await this.#handleRequest(msg, ac.signal);
 		} finally {

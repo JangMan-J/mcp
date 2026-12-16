@@ -9,6 +9,8 @@
   "references": [
     { "path": "../core" },
     { "path": "../ext-events" },
+    { "path": "../ext-server-cards" },
+    { "path": "../ext-skills" },
     { "path": "../mrtr-cache" },
     { "path": "../ops" },
     { "path": "../transport-http" },
