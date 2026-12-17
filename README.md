@@ -1,426 +1,215 @@
+<div align="center">
+
 # @jangmanj/mcp
 
-MCP 2026-07-28 client library: core protocol/lifecycle, stdio and HTTP transports, OAuth/client-credentials auth, ops (tools/prompts/resources/completion), MRTR/cache/tasks, OpenTelemetry, and extensions.
+**A Node.js library for building MCP clients and servers, with a Pi extension for using those servers in a session.**
 
-## Installation
+[What it does](#what-it-does) · [Get started](#get-started) · [Pi extension](#pi-extension) · [API](#api) · [How it works](#how-it-works) · [Build from source](#build-from-source)
+
+</div>
+
+`@jangmanj/mcp` runs a local server over stdio or connects to a remote endpoint over streamable HTTP. The client calls tools, reads resources and follows events. The server handles JSON-RPC requests and streams notifications. The same npm package ships the Pi extension, which reads your existing `mcp.json`.
+
+The library targets **MCP 2026-07-28**. It sends protocol metadata with each request and does not implement the older `initialize` handshake. It can carry tool results and resources, but it does not render MCP Apps. The Pi extension filters out `ui://` app resources.
+
+## What it does
+
+- **Call tools.** `connection.tools.list()` follows pagination. `connection.tools.call()` returns the result or throws `McpOutcomeError`.
+- **Follow changes.** Use `connection.listen()` for catalog changes, resource updates and task status, or `connection.events.subscribe()` for named event streams.
+- **Host a server.** Register handlers on `McpServer` and run them through `StdioServerHost` or `HttpServerHost` without changing the handlers.
+- **Run long jobs.** With `tasks: true`, a call can return a `TaskHandle` that still works after the client reconnects.
+- **Use servers in Pi.** Inspect tools with `/mcp tools`, read remote skills on demand and choose which events can start a new turn.
+
+## Get started
+
+Requires Node.js 22.19.0 or newer. For Pi alone, skip to the [Pi extension](#pi-extension).
 
 ```sh
 npm install @jangmanj/mcp
 ```
 
-## Quickstart
+Save this local server as `echo.mjs` in the project where you installed the package:
 
-Push first: subscribe to events and react as they arrive. Pull (tools, resources) is
-there when you need it.
+```js
+import { McpServer } from "@jangmanj/mcp/server";
+import { StdioServerHost } from "@jangmanj/mcp/server-transport";
 
-```ts
-import { connect } from "@jangmanj/mcp/client";
-
-const connection = await connect({
-  stdio: { command: "npx", args: ["-y", "your-mcp-server"] },
-  reconnectOnDrop: true,
+const server = new McpServer({ serverInfo: { name: "demo", version: "1" } });
+server.registerTool({
+  name: "echo",
+  inputSchema: {
+    type: "object",
+    properties: { message: { type: "string" } },
+    required: ["message"],
+  },
+  handler: ({ message }) => ({ content: [{ type: "text", text: message }] }),
 });
 
-try {
-  // Events extension: live occurrences over events/stream (heartbeat + reconnect).
-  const mail = await connection.events.subscribe("mail", { folder: "inbox" });
-  for await (const event of mail) {
-    console.log(event.eventId, event.data);
-  }
+await new StdioServerHost({ server }).listen();
+```
 
-  // Standard MCP subscriptions: list_changed, resource updates, and opted-in events/taskIds.
-  const changes = connection.listen({ tools: true });
-  await changes.acknowledged;
-  for await (const change of changes.events) {
-    console.log(change.method); // e.g. notifications/tools/list_changed -> re-list tools
-  }
+Run the client from the same directory. It starts the server for you:
+
+```sh
+node --input-type=module <<'JS'
+import { connect } from "@jangmanj/mcp/client";
+
+const connection = await connect({ stdio: { command: "node", args: ["echo.mjs"] } });
+try {
+  const result = await connection.tools.call("echo", { message: "hello" });
+  console.log(result.content[0].raw.text);
 } finally {
   await connection.close();
 }
+JS
 ```
 
-`connection.events` uses the optional `io.modelcontextprotocol/events` extension and
-calls `server/discover` lazily to check support; `subscription.poll()` is available
-when you explicitly want pull. `connection.listen()` is the spec-standard
-`subscriptions/listen` stream.
-
-Tools work the same connection, without `Outcome` matching:
-
-```ts
-const tools = await connection.tools.list();
-const result = await connection.tools.call("list_allowed_directories");
-console.log(result.content);
-```
-
-`tools.list()` / `tools.call()` return values or throw `McpOutcomeError`. For the full
-protocol surface (MRTR, uncertain writes), use `connection.ops` directly and
-match on `Outcome.kind`.
-
-Enable tasks or skills explicitly to declare their client extensions and run
-`server/discover` during setup (also after reconnect):
-
-```ts
-import { TaskHandle } from "@jangmanj/mcp/client";
-
-const connection = await connect({ http: { url: "https://example.test/mcp" }, tasks: true, skills: true });
-const outcome = await connection.tasks!.call("long_job", { input: "..." });
-if (outcome instanceof TaskHandle) {
-  const changes = connection.listen({ taskIds: [outcome.id], events: true });
-  await changes.acknowledged;
-  console.log(await outcome.get());
-}
-const skills = await connection.skills!.listAll();
-```
-
-`connection.serverCard()` fetches the canonical `server-card` URL for an HTTP endpoint
-without sending MCP credentials; its metadata never grants protocol capabilities.
-
-HTTP servers use `http:` instead of `stdio:`:
-
-```ts
-import { ConfiguredBearer } from "@jangmanj/mcp/auth";
-
-const connection = await connect({
-  http: {
-    url: "https://mcp.example.com/mcp",
-    authProvider: new ConfiguredBearer({
-      resource: "https://mcp.example.com/mcp",
-      token: process.env.MCP_TOKEN!,
-    }),
-  },
-});
-```
-
-For interactive OAuth (discovery, PKCE, CIMD/DCR), construct `OAuthAuthorization` from
-`/auth` with your consent/browser/redirect ports and pass it as `authProvider`.
-
-### Authorization callbacks
-
-`startLoopbackRedirect()` binds an ephemeral `127.0.0.1` port for desktop sign-in.
-To receive the browser at a real address — a public hostname, or a port forwarded by
-a proxy — use `startHostedRedirect()`. It validates the configured URI the same way
-(the authorization server always gets your configured `redirect_uri`), checks the
-callback's `Host` and path, matches each callback to its pending request by `state`,
-and never resolves a callback nobody asked for:
-
-```ts
-import { OAuthAuthorization, startHostedRedirect } from "@jangmanj/mcp/auth";
-
-const redirect = await startHostedRedirect({
-  redirectUri: "https://hooks.example.com/oauth/mcp/callback",
-  port: 8710,            // local bind port a proxy forwards to; omit for ephemeral
-  trustProxy: true,      // accept the public host from X-Forwarded-Host
-  // tls: { key, cert }, // terminate TLS in-process instead of at the proxy
-});
-
-const authProvider = new OAuthAuthorization({
-  resource: "https://mcp.example.com/mcp",
-  redirectUri: redirect.redirectUri,
-  redirect,
-  consent: { async request() { return { decision: "accept" }; } },
-  browser: { open: (url) => openSystemBrowser(url, AbortSignal.timeout(300_000)) },
-});
-```
-
-Each pending authorization resolves with the callback's query parameters; a lapsed
-callback resolves to `error=timeout` instead of hanging, and `close()` cancels the rest.
-
-### Standalone callback server
-
-When the sign-in client lives in another process, run the bundled server instead of
-hosting the listener inside your app. It owns no client, binds the callback, and prints
-one JSON line per event on stdout:
-
-```sh
-mcp-callback --redirect-uri https://hooks.example.com/oauth/mcp/callback \
-  --port 8710 --trust-proxy
-# {"event":"listening","redirectUri":"https://hooks.example.com/oauth/mcp/callback","address":"http://127.0.0.1:8710/oauth/mcp/callback","pid":8123}
-# {"event":"callback","at":"...","state":"<state>","params":{"code":"<code>","state":"<state>","iss":"..."}}
-```
-
-`--once` exits after the first callback (or after `--state <value>` matches), which is
-what a script wants; `--tls-key`/`--tls-cert` terminate TLS in-process; `--host`,
-`--allowed-host`, `--max-pending`, and `--timeout-ms` tune the rest. `SIGINT` closes it
-with a final `{"event":"closed","callbacks":n}`. The same process is available in
-code as `runRedirectServer` from `@jangmanj/mcp/callback`.
-
-## Building a server
-
-`@jangmanj/mcp/server` covers the ordinary MCP 2026-07-28 request
-surface; `@jangmanj/mcp/server-events` covers push. Both are
-transport-agnostic — your host owns JSON-RPC dispatch, error mapping, and
-listeners.
-
-```ts
-import { McpServer } from "@jangmanj/mcp/server";
-import { EventBus, EventsServer, SubscriptionsServer, TaskCenter } from "@jangmanj/mcp/server-events";
-
-const bus = new EventBus();
-const subscriptions = new SubscriptionsServer({ capabilities: { tools: { listChanged: true } } });
-const server = new McpServer({
-  serverInfo: { name: "roger-wilco", version: "0.1.0" },
-  subscriptions,
-  events: new EventsServer({ bus }),
-  tasks: new TaskCenter({ bus }),
-});
-
-server.registerTool({
-  name: "roger_send",
-  inputSchema: { type: "object", properties: { body: { type: "string" } }, required: ["body"] },
-  handler: async ({ body }) => {
-    const mail = bus.publish("roger.mail", { body });
-    return { content: [{ type: "text", text: mail.eventId }] };
-  },
-});
-server.registerResource({ uri: "file:///board", name: "board", handler: () => "..." });
-server.registerPrompt({ name: "reply", handler: () => ({ messages: [] }) });
-
-// Ordinary JSON-RPC requests (tools/list, tools/call, resources/read,
-// prompts/get, completion/complete, server/discover, events/*, tasks/*):
-const result = await server.handleRequest(msg); // throws ServerError(code) for the host to map
-
-// openStream validates and dispatches subscriptions/listen and events/stream to a
-// PushChannel. HttpServerHost and StdioServerHost supply channels and framing.
-// server.openStream(request, channel);
-```
-
-Included: deterministic pagination with opaque cursors, required `resultType`
-and cache hints, input/output schema validation (Ajv 2020-12), resource
-templates, prompt arguments, completion capping, MRTR `input_required` and
-HMAC-protected `requestState` helpers with single-use retry correlation,
-task-handle results with TTL expiry, and skills publishing with verified
-manifests. Deprecated Logging/Roots/Sampling are intentionally absent.
-
-## Server transports
-
-`@jangmanj/mcp/server-transport` hosts an `McpServer` over real stdio or
-streamable HTTP, including SSE push channels, `notifications/cancelled`, and
-resource-side bearer auth:
-
-```ts
-import { StdioServerHost, HttpServerHost, StaticBearerAuth, buildProtectedResourceMetadata } from "@jangmanj/mcp/server-transport";
-
-// stdio: newline-delimited JSON-RPC on stdin/stdout
-await new StdioServerHost({ server }).listen();
-
-// HTTP: POST-only /mcp, header enforcement, SSE streams, optional bearer auth
-const host = new HttpServerHost({ server, auth: new StaticBearerAuth(process.env.MCP_TOKEN!) });
-host.createServer().listen(7477, "127.0.0.1");
-```
-
-The HTTP host validates `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, and
-`Mcp-Param-*` against the request body, returns `-32020` on mismatch, enforces
-Origin/Accept rules, and serves `/healthz`. `buildProtectedResourceMetadata()`
-helps you publish RFC 9728 metadata for OAuth clients.
-
-## Push on the server side
-
-`@jangmanj/mcp/server-events` is the modular, transport-agnostic server
-companion: event logs with cursors, live `events/stream`, standard
-`subscriptions/listen`, notices, and optional async tasks. It contains no
-tools/resources/prompts registry of its own — that lives in
-`@jangmanj/mcp/server` — so you can adopt push without adopting a
-framework.
-
-```ts
-import { EventBus, EventsServer, SubscriptionsServer, TaskCenter, Notices } from "@jangmanj/mcp/server-events";
-
-const bus = new EventBus();
-const events = new EventsServer({ bus });
-const subscriptions = new SubscriptionsServer({ capabilities: { tools: { listChanged: true } } });
-const tasks = new TaskCenter({ bus });
-const notices = new Notices(bus);
-
-// Ordinary requests return plain results for your host to send:
-const page = events.poll({ name: "mail", arguments: {}, cursor: null });
-
-// Long-lived requests use a host channel (notify/finish/onClose):
-// events.stream(channel, { name: "mail", arguments: {}, cursor: null });
-// subscriptions.listen(channel, { notifications: { toolsListChanged: true } });
-
-// Application code publishes; subscribed clients receive push notices:
-bus.publish("mail", { subject: "hello" });
-subscriptions.notifyToolsChanged();
-notices.info("ready");
-const task = tasks.create({ pollIntervalMs: 1000 });
-tasks.complete(task.taskId, { ok: true });
-```
-
-Scope: `events/list`, `events/poll`, `events/stream`, `subscriptions/listen`,
-`notifications/*` fanout, and `tasks/get`/`tasks/cancel`/`tasks/update` state.
-Webhook delivery is intentionally out of scope; deprecated MCP Logging is not
-used — notices travel as ordinary events. Skills publishing lives in
-`@jangmanj/mcp/server` (`registerSkill`): manifests with computed
-SHA-256/size, `skills/list`/`skills/get`, and file bytes via `resources/read`.
-
-For discovery metadata, `@jangmanj/mcp/ext-server-cards` also includes a
-card builder for servers you operate:
-
-```ts
-import { buildServerCard, buildAiCatalog } from "@jangmanj/mcp/ext-server-cards";
-
-const card = buildServerCard({
-  name: "roger-wilco",
-  version: "0.1.0",
-  description: "Durable cross-machine mail with push/poll event streams.",
-  remotes: [{ type: "streamable-http", url: "https://roger.example.net/mcp", supportedVersions: ["2026-07-28"] }],
-});
-const catalog = buildAiCatalog([card]); // serve as /.well-known/ai-catalog.json
-```
-
-Cards are advisory only: primitive capability fields are rejected, and live
-`server/discover` remains authoritative.
-
-## Errors, cancellation, progress
-
-- **Simple mode** (`/client`): failures throw `McpOutcomeError`; inspect `error.outcome.kind`
-  for `jsonrpc-error`, `transport-failure`, `tool-isError`, etc.
-- **Full mode** (`/ops` + `/core`): every call returns a discriminated `Outcome` instead of
-  throwing. `unwrapOutcome(outcome)` converts to throw-style.
-- Pass `signal` (AbortSignal) and `timeoutMs` in request options to cancel or bound a call;
-  pass `onProgress` to receive progress notifications. Cancellation is cooperative and
-  sends `notifications/cancelled` when the request is already on the wire.
-- `listAll()` follows cursors for you; single-page `list({ cursor })` is available when you
-  need manual pagination. Cursors are opaque strings — never parse them.
-
-## Testing your own tools
-
-`@jangmanj/mcp/testing` provides an in-memory transport and a scriptable tool
-server — no child processes or sockets:
-
-```ts
-import { connect } from "@jangmanj/mcp/client";
-import { createToolServer } from "@jangmanj/mcp/testing";
-
-const connection = await connect({
-  transport: createToolServer({
-    echo: { handler: (args) => ({ content: [{ type: "text", text: String(args.message) }] }) },
-  }),
-});
-```
-
-Throw `FakeJsonRpcError(code, message)` from a handler to simulate protocol errors.
-`transport.push(notification, requestId?)` injects notifications into active request
-streams, so you can test pushed events and `list_changed` without a live server.
-
-## Low-level API
-
-The quickstart above is a thin wrapper. The underlying pieces remain available when you
-need them:
-
-```ts
-import { McpClient } from "@jangmanj/mcp";
-import { createOps } from "@jangmanj/mcp/ops";
-import { StdioTransport } from "@jangmanj/mcp/transport-stdio";
-
-const client = new McpClient({
-  transport: new StdioTransport({ command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "."] }),
-  server: { key: "filesystem" },
-});
-const ops = createOps(client);
-// ... await ops.tools.listAll() / ops.tools.call(...), then await client.close()
-```
-
-## Compatibility expectations
-
-- This library targets **MCP 2026-07-28** (stateless, per-request `_meta`). Older servers
-  are detected and diagnosed via era probing; it is not a full 2025-style `initialize` client.
-- Sessionless (SEP-2567): `Mcp-Session-Id` is never sent, and inbound values are ignored.
-  List caching is connection-independent: pass an existing `ResultCache` as
-  `StatefulClient({ resultCache })` to reuse cached lists across reconnects (TTL and
-  `list_changed` still invalidate). Stateful workflows use explicit state handles —
-  ordinary string IDs returned by `create_*` tools and passed back as arguments.
-- Node **>= 22.19**, ESM-first (CJS `require(esm)` works on supported Node versions).
-- Roots, sampling, and logging are deprecated upstream and intentionally not implemented.
-- MCP Apps (`ui://` interactive HTML) is not implemented as a renderer or bridge.
-  The library carries protocol resources and tools; a host needs its own sandboxed
-  iframe, postMessage bridge, consent policy, and capability enforcement before
-  exposing app UI.
-
-## Subpath exports
-
-- `@jangmanj/mcp` (re-exports `./core`)
-- `@jangmanj/mcp/core`
-- `@jangmanj/mcp/client` (high-level `connect()` API)
-- `@jangmanj/mcp/testing` (in-memory transport / fake tool server)
-- `@jangmanj/mcp/server-events` (push-first server building blocks)
-- `@jangmanj/mcp/server` (tools/resources/prompts/discover/completion server)
-- `@jangmanj/mcp/server-transport` (stdio + streamable HTTP server hosts)
-- `@jangmanj/mcp/auth`
-- `@jangmanj/mcp/ops`
-- `@jangmanj/mcp/mrtr-cache`
-- `@jangmanj/mcp/telemetry-otel`
-- `@jangmanj/mcp/transport-http`
-- `@jangmanj/mcp/transport-stdio`
-- `@jangmanj/mcp/ext-events`
-- `@jangmanj/mcp/ext-server-cards`
-- `@jangmanj/mcp/ext-skills`
-
-## TypeScript
-
-- Use `"moduleResolution": "NodeNext"` (or `"Bundler"`) in your consumer `tsconfig.json` so subpath exports resolve cleanly.
-- If your consumer `tsconfig.json` overrides `"lib"` without `"DOM"` (for example `"lib": ["ES2023"]`), install `@types/node` and include `"types": ["node"]` so standard Web/Node globals (`AbortSignal`, `URL`, `Response`, `CryptoKey`) are typed.
+The client prints `hello` and closes the child process. No network service or credentials are needed.
 
 ## Pi extension
 
-This package doubles as a [Pi](https://pi.dev) package: installing it registers an
-extension that replaces Pi's built-in MCP session support with a bridge built on
-this library (transports, lifecycle, ops, MRTR) and exposes each server's tools to
-Pi as `mcp__<server>__<tool>`.
+Install the package in Pi. The adapter and library share one version. The npm command installs the current release of both:
 
 ```sh
 pi install npm:@jangmanj/mcp
-# or from a checkout / git ref:
-pi install ./path/to/mcp
-pi install git:github.com/JangMan-J/mcp@v0.14.0
 ```
 
-The extension reads the same `mcp.json` files as built-in MCP
-(`$PI_CODING_AGENT_DIR/mcp.json` or `~/.pi/agent/mcp.json`, plus `.pi/mcp.json` in
-trusted projects) with the same merge, interpolation (`${VAR}`, `${VAR:-fallback}`, `!command`),
-`autoEnableCodemode`, `auth: { "provider": "<name>" }`, and exposure rules (`codemode` default —
-registered as `deferred` on Pi so MCP tools do not bloat `codemode`'s prompt declaration — plus
-`direct`/`deferred`/`hidden` and `toolExposure` patterns). `/mcp` lists server states; `/mcp reconnect <name>` restarts one.
-Servers registered by other extensions via `pi.registerMcpServer()` are connected
-too, with file configuration taking precedence.
+<details>
+<summary>Install from GitHub or a local checkout instead</summary>
 
-Push events (`io.modelcontextprotocol/events`) wake idle Pi sessions or queue follow-ups automatically
-via `pi.sendMessage(..., { triggerTurn: true })` when `"subscribe"` is set on a server entry
-(`true`, or an allowlist of event names/patterns/specs such as `["roger.mail"]`, plus optional
-`"eventDelivery": "followUp" | "steer" | "nextTurn"`). Inspect active event subscriptions with `/mcp events <name>`.
-
-The extension lives in `adapters/pi/` (isolated from the protocol packages).
-Beyond tools and push events, it covers built-in MCP parity: `list_mcp_resources`,
-`list_mcp_resource_templates`, `read_mcp_resource` (omitting `ui://` MCP App resources),
-`CallToolResult` `outputSchema`/`structuredContent` for `codemode` scripts, dynamic `list_changed`
-tool updates, `/mcp events|prompts|prompt|resources|task|enable|disable|exposure`
-subcommands, MRTR elicitation through Pi's UI, task handles with `tasks/get`
-and `tasks/cancel`, 20 KB middle-out text truncation with temp-file offload,
-and a rotating `$PI_CODING_AGENT_DIR/mcp.log`. List caches survive reconnects to the
-same endpoint, and explicit state handles returned by tools (SEP-2567) are tracked and
-re-injected into context when compaction drops the tool result that minted them.
-
-OAuth works out of the box for HTTP servers without a static `Authorization` header: the
-first 401 marks the server "needs sign-in" in `/mcp`, and `/mcp login <name>` runs the
-authorization-code + PKCE flow with CIMD/DCR registration through the system browser.
-Credentials persist in `$PI_CODING_AGENT_DIR/mcp-oauth.json` (issuer-keyed);
-`/mcp logout <name>` deletes them. The full `oauth` config shape is supported:
-`clientId`, `clientSecret`, `clientName`, `callbackPort`, `callbackUrl` (loopback HTTP),
-`scope` (space-separated, merged with advertised scopes), and `authServerMetadataUrl`
-(trusted as configured, skips PRM discovery).
-
-A running Pi session picks the extension up on `/reload`; fresh starts load it
-automatically.
-
-## Development
+Choose one source. The Git command follows the repository’s default branch. From a built checkout, the local command uses that directory directly.
 
 ```sh
-npm run check
-npm run smoke:pack
-npm run gen:spec-matrix   # regenerate SPEC.md (requirement ID -> source -> tests)
-npm run check:spec-drift  # compare the vendored schema + spec prose against upstream
+pi install git:github.com/JangMan-J/mcp
+pi install ./path/to/mcp
 ```
 
-SPEC.md is the generated traceability matrix; CI fails when it is stale or a source
-requirement ID is cited by no test and not exempted. `spec-drift.yml` (daily cron)
-opens an issue when the upstream MCP 2026-07-28 schema or spec prose moves.
+</details>
+
+The extension takes over `/mcp` from Pi’s built-in MCP support. Start Pi or run `/reload` in an existing session, then use `/mcp` to see connection status. It reads `~/.pi/agent/mcp.json` (or `$PI_CODING_AGENT_DIR/mcp.json`) and `.pi/mcp.json` in trusted projects.
+
+To try the server above, add this entry to `.pi/mcp.json` in the directory containing `echo.mjs`:
+
+```json
+{
+  "mcpServers": {
+    "demo": { "command": "node", "args": ["echo.mjs"], "exposure": "direct" }
+  }
+}
+```
+
+After `/reload`, `/mcp tools demo` lists `mcp__demo__echo`. For other servers, replace `demo` with the configured name.
+
+| Pi command | Effect |
+| --- | --- |
+| `/mcp reconnect demo` | Reopen the connection and refresh the tool list. |
+| `/mcp enable demo`, `/mcp disable demo` | Start or stop using a configured server. |
+| `/mcp exposure demo deferred` | Change how Pi exposes the server’s tools. Append a tool pattern for a session-only override. |
+| `/mcp events demo` | Inspect active subscriptions. Use `/mcp subscribe demo <event>` or `/mcp unsubscribe demo <event>` to change them. |
+| `/mcp prompts demo`, `/mcp resources demo` | List prompts or resources. `/mcp prompt demo <prompt>` sends a prompt to the session. |
+| `/mcp skills demo`, `/mcp skill demo <uri>` | List advertised skills or read a skill from its server. |
+| `/mcp task demo <taskId>` | Get task status. Append `cancel` to cancel the task or `update` to respond to a request for input. |
+| `/mcp card <url-or-domain>` | Inspect server cards. Append a connected server’s name to compare the first card with live discovery. |
+| `/mcp login demo`, `/mcp logout demo` | Start OAuth sign-in for an HTTP server or remove stored credentials. |
+
+## API
+
+| Import | Use it for |
+| --- | --- |
+| `@jangmanj/mcp/client` | `connect()`, `TaskHandle` and the high-level connection API. |
+| `@jangmanj/mcp`, `@jangmanj/mcp/core` | `McpClient`, request lifecycle, JSON-RPC and `Outcome` handling. |
+| `@jangmanj/mcp/ops` | Tool, prompt, resource and completion operations through `createOps()`. |
+| `@jangmanj/mcp/transport-stdio`, `@jangmanj/mcp/transport-http` | Child-process and HTTP client transports. |
+| `@jangmanj/mcp/server` | `McpServer`, tool schemas, resource templates, prompts and skill manifests. |
+| `@jangmanj/mcp/server-transport` | stdio and HTTP hosts, bearer authentication and protected resource metadata. |
+| `@jangmanj/mcp/server-events` | `EventBus`, `EventsServer`, `SubscriptionsServer`, `TaskCenter` and notices. |
+| `@jangmanj/mcp/mrtr-cache` | Multi-round tool requests, elicitation, result caching, subscriptions and tasks. |
+| `@jangmanj/mcp/ext-events` | Named event streams and polling with cursors. |
+| `@jangmanj/mcp/ext-skills` | Skill discovery, caching and verified file reads. |
+| `@jangmanj/mcp/ext-server-cards` | Build, fetch and compare server cards and catalogs. |
+| `@jangmanj/mcp/auth`, `@jangmanj/mcp/callback` | Bearer tokens, OAuth, client credentials and redirect listeners. |
+| `@jangmanj/mcp/telemetry-otel` | OpenTelemetry client spans and transport instrumentation. |
+| `@jangmanj/mcp/testing` | `createToolServer()` and `InMemoryTransport` for tests without sockets or subprocesses. |
+
+For an HTTP server that offers tasks and skills, enable both when connecting. This example returns the skill catalog alongside a tool result or a task’s current status. `listAll()` and `get()` return `Outcome` objects. Check `kind` before reading `value`.
+
+```js
+import { connect, TaskHandle } from "@jangmanj/mcp/client";
+
+export async function startJob(url, tool, args) {
+  const connection = await connect({ http: { url }, tasks: true, skills: true });
+  try {
+    const skills = await connection.skills.listAll();
+    const result = await connection.tasks.call(tool, args);
+    if (result instanceof TaskHandle) {
+      return { skills, taskId: result.id, status: await result.get() };
+    }
+    return { skills, result };
+  } finally {
+    await connection.close();
+  }
+}
+```
+
+## How it works
+
+### Requests and reconnects
+
+`connect()` accepts `stdio`, `http` or a custom `transport`. It builds an `McpClient` and exposes the operations as `connection.ops`. Use that interface when you need to branch on `Outcome.kind`, for example to distinguish a tool error from a transport failure where a write may already have reached the server. Request options include `signal`, `timeoutMs` and `onProgress`.
+
+HTTP requests carry protocol metadata in `_meta`. The client strips `Mcp-Session-Id`. For workflows that span calls, pass the handle returned by the first tool to subsequent calls. The lower-level `StatefulClient` can reuse a `ResultCache` across connections. Entries expire by TTL or when a change notification invalidates them.
+
+`reconnectOnDrop: true` lets the client rebuild a dropped connection and retry a tool call once. Use it for calls that are safe to repeat. A custom transport needs a factory for this to work. With `discover`, `tasks` or `skills` enabled, the client runs `server/discover` on connection and again before switching to a replacement. `connection.serverCard()` fetches the HTTP endpoint’s public card without forwarding MCP credentials. Card metadata does not grant capabilities.
+
+For tests, pass `createToolServer()` a map of tool names to handlers and use the returned transport with `connect({ transport })`. Throw `FakeJsonRpcError` from a handler to simulate a server error. `transport.push(notification, requestId)` injects a notification into an active stream.
+
+### Notifications and events
+
+`connection.listen({ tools: true })` opens `subscriptions/listen`. Await `subscription.acknowledged` to check `granted` and `unsupported`, then iterate `subscription.events`. The filter also accepts `prompts`, `resources`, `resourceUris`, `taskIds` and `events`. The last flag reports changes to the event **catalog**, not occurrences of a named event.
+
+For occurrences, call `await connection.events.subscribe("mail", { folder: "inbox" })` and iterate the returned subscription with `for await`. Iteration opens `events/stream`. Use `subscription.poll()` for explicit pull and `subscription.close()` when finished. The client checks event support lazily if it has not already discovered capabilities.
+
+### Serving requests and streams
+
+`McpServer.handleRequest()` dispatches ordinary calls. `openStream()` routes `subscriptions/listen` and `events/stream` to a `PushChannel`. Both hosts supply the channel and handle cancellation. `StdioServerHost` uses newline-delimited JSON-RPC, so reserve stdout for the protocol. `HttpServerHost` accepts POST requests at `/mcp`, streams replies over SSE and serves `GET /healthz`. It checks the origin, accepted media types and the protocol, method, name and parameter headers against the request body.
+
+Use `SubscriptionsServer` for list changes and resource updates, `EventsServer` for named streams and `TaskCenter` for task state. `registerSkill()` publishes a manifest with file sizes and SHA-256 hashes. Clients read files through `resources/read`. For multi-round requests, `inputRequired()` asks for more input and `MrtrRegistry` tracks single-use retries. The `requestState` helpers use HMAC to detect tampering.
+
+For HTTP discovery, pass `serverCard` to `HttpServerHost` to serve `/mcp/server-card` and `/.well-known/ai-catalog.json` with the default endpoint path. To serve those documents yourself, use `buildServerCard()` and `buildAiCatalog()` from `@jangmanj/mcp/ext-server-cards`.
+
+### Authentication and callbacks
+
+Set `http.authProvider` to `ConfiguredBearer`, `ClientCredentialsAuth` or `OAuthAuthorization`. Interactive OAuth uses browser, consent and redirect callbacks. `startLoopbackRedirect()` listens on an ephemeral loopback port. `startHostedRedirect()` accepts a configured redirect URI, checks the host and matches pending requests by `state`.
+
+If the callback runs in a separate process, `mcp-callback --redirect-uri <url> --once` prints one JSON object per event to stdout and exits after the first relayed callback. Treat that output as sensitive: it can contain an authorization code. Use `--trust-proxy` only behind a proxy that sets `X-Forwarded-Host` itself. `mcp-callback --help` lists the bind, TLS and timeout options.
+
+### Pi configuration and storage
+
+The adapter in `adapters/pi/` uses the library’s core client and extensions directly. File entries take precedence over servers registered by other Pi extensions. A trusted project can replace a user server or override just `enabled`, `exposure`, `toolExposure`, `subscribe` and `eventDelivery`. Keep `auth` and `oauth` in the user file. Values can interpolate `${VAR}` or `${VAR:-fallback}`. A value starting with `!` runs a local command, so review project configuration before trusting it.
+
+The default `codemode` exposure registers tools as `deferred` in Pi. Other choices are `direct`, `deferred` and `hidden`. An exact `toolExposure` key wins over the first matching `*` pattern. To receive push events, set `subscribe` to an allowlist such as `["mail"]` or `true` for all advertised events. Delivery can trigger a turn. `eventDelivery` defaults to `followUp` and also accepts `steer` or `nextTurn`.
+
+For HTTP servers, `auth.provider` selects a Pi provider token. For interactive OAuth, `/mcp login <name>` opens the browser for sign-in with PKCE. The `oauth` settings include `clientId`, `clientSecret`, `clientName`, `scope`, `callbackUrl`, `callbackPort` and `authServerMetadataUrl`. An explicit `callbackUrl` takes precedence over `callbackPort`.
+
+The adapter stores OAuth credentials in `mcp-oauth.json` and rotates `mcp.log` in the Pi agent directory. It saves long text results to temporary files and shows the beginning, end and file path in the session.
+
+## Build from source
+
+The TypeScript workspaces use `NodeNext` module resolution. From a checkout with Node.js 22.19.0 or newer and npm, run the same checks as CI:
+
+```sh
+npm ci
+npm run check
+npm pack --dry-run
+npm run smoke:pack
+```
+
+`npm run check` builds the workspaces, checks types and dependencies, verifies the [protocol coverage matrix](SPEC.md) and runs the tests. `npm run smoke:pack` installs the tarball in a temporary project, checks ESM imports, CommonJS and TypeScript, and exercises the callback CLI.
+
+---
+
+<div align="center">
+
+[MIT License](LICENSE)
+
+</div>
