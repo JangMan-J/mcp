@@ -46,7 +46,10 @@ import { noopTelemetry, validateTraceContext } from "./telemetry.js";
 export const META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion" as const;
 export const META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities" as const;
 export const META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo" as const;
-export const META_PROGRESS_TOKEN = "io.modelcontextprotocol/progressToken" as const;
+// MCP 2026-07-28 reserves the unprefixed _meta.progressToken (basic/index#_meta, patterns/progress).
+export const META_PROGRESS_TOKEN = "progressToken" as const;
+/** Tolerated legacy key some peers still emit; never sent. */
+export const META_PROGRESS_TOKEN_LEGACY = "io.modelcontextprotocol/progressToken" as const;
 export const META_SERVER_INFO = "io.modelcontextprotocol/serverInfo" as const;
 
 const META_KEY_RE = /^(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\/)?[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
@@ -490,7 +493,7 @@ export class RequestManager {
       };
       assertOutboundRequest(req);
 
-      const rawToken = meta[META_PROGRESS_TOKEN];
+      const rawToken = meta[META_PROGRESS_TOKEN] ?? meta[META_PROGRESS_TOKEN_LEGACY];
       let token: ProgressToken | undefined;
       if (isProgressToken(rawToken) && this.progress.register(rawToken)) {
         token = rawToken;

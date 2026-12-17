@@ -96,7 +96,7 @@ function defaultHandler(mode: HttpTestMode): HttpTestHandler {
       case "sse-progress": {
         res.writeHead(200, { "content-type": "text/event-stream" });
         const meta = (params["_meta"] ?? {}) as Record<string, unknown>;
-        const token = meta["io.modelcontextprotocol/progressToken"] ?? id;
+        const token = meta["progressToken"] ?? meta["io.modelcontextprotocol/progressToken"] ?? id;
         res.write(
           formatSseJson({
             jsonrpc: "2.0",

@@ -27,7 +27,8 @@ import {
 } from "./stderr-ring.js";
 import { WriteQueue, type StdioWritable, type WriteState } from "./write-queue.js";
 
-export const META_PROGRESS_TOKEN = "io.modelcontextprotocol/progressToken" as const;
+export const META_PROGRESS_TOKEN = "progressToken" as const;
+export const META_PROGRESS_TOKEN_LEGACY = "io.modelcontextprotocol/progressToken" as const;
 export const META_SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId" as const;
 
 export const DEFAULT_MAX_NOISE_LINES = 100;
@@ -325,7 +326,7 @@ export class StdioTransport implements Transport {
       msg.params && typeof msg.params["_meta"] === "object" && msg.params["_meta"] !== null
         ? (msg.params["_meta"] as Record<string, unknown>)
         : undefined;
-    const rawProgressToken = meta?.[META_PROGRESS_TOKEN];
+    const rawProgressToken = meta?.[META_PROGRESS_TOKEN] ?? meta?.[META_PROGRESS_TOKEN_LEGACY];
     const progressTokenKey =
       typeof rawProgressToken === "string" || typeof rawProgressToken === "number"
         ? keyOfId(rawProgressToken)

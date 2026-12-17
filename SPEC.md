@@ -16,44 +16,44 @@ no test is either on the explicit exemption list (technical debt) or a CI failur
 
 | ID | Requirement (excerpt) | Source | Tests |
 |---|---|---|---|
-| EDGE-10 | // WIRE-RT-3 / EDGE-10: Unknown or unregistered extension resultType -> protocol-violation. | `packages/core/src/request.ts:739` | `packages/core/test/req-edge-a.test.ts` |
+| EDGE-10 | // WIRE-RT-3 / EDGE-10: Unknown or unregistered extension resultType -> protocol-violation. | `packages/core/src/request.ts:742` | `packages/core/test/req-edge-a.test.ts` |
 | EDGE-12 | Per-client monotonic integer id generator keeping all values strictly < 2^53 (EDGE-12). | `packages/core/src/jsonrpc.ts:44` | `packages/core/test/req-edge-a.test.ts` |
 | EDGE-32 | // Error-code mapping (WIRE-ERR-3/4, VER-7, EDGE-32/34) | `packages/core/src/lifecycle.ts:31` | `packages/core/test/lifecycle/lifecycle.test.ts` |
-| EDGE-33 | - notifications/message is dropped: logging is deprecated (WIRE-LOG-1, EDGE-33) | `packages/core/src/lifecycle.ts:357` `packages/transport-stdio/src/transport.ts:656` | — (exempt) |
-| EDGE-6 | // EDGE-6: Abort before send emits zero wire traffic. | `packages/core/src/request.ts:423` `packages/transport-stdio/src/transport.ts:273` | `packages/core/test/core.test.ts` |
-| HTTP-AMBIG-3 | HTTP-AMBIG-3: id of the original request this caller-opted re-issue duplicates. | `packages/core/src/outcome.ts:54` `packages/core/src/request.ts:72` `packages/core/src/request.ts:74` `packages/core/src/request.ts:405` | `packages/transport-http/test/req-ambig.test.ts` |
+| EDGE-33 | - notifications/message is dropped: logging is deprecated (WIRE-LOG-1, EDGE-33) | `packages/core/src/lifecycle.ts:357` `packages/transport-stdio/src/transport.ts:657` | — (exempt) |
+| EDGE-6 | // EDGE-6: Abort before send emits zero wire traffic. | `packages/core/src/request.ts:426` `packages/transport-stdio/src/transport.ts:274` | `packages/core/test/core.test.ts` |
+| HTTP-AMBIG-3 | HTTP-AMBIG-3: id of the original request this caller-opted re-issue duplicates. | `packages/core/src/outcome.ts:54` `packages/core/src/request.ts:75` `packages/core/src/request.ts:77` `packages/core/src/request.ts:408` | `packages/transport-http/test/req-ambig.test.ts` |
 | HTTP-AMBIG-4 | HTTP-AMBIG-4: task handle observed on the stream before it broke; kept for the tasks extension to poll. | `packages/core/src/outcome.ts:39` | `packages/transport-http/test/req-ambig.test.ts` |
-| LIM-CONC-1 | // LIM-CONC-1: over-cap requests wait here in FIFO order; nothing is sent while queued. | `packages/core/src/request.ts:161` `packages/core/src/request.ts:433` `packages/core/src/request.ts:755` | `packages/core/test/req-lim-conc.test.ts` |
+| LIM-CONC-1 | // LIM-CONC-1: over-cap requests wait here in FIFO order; nothing is sent while queued. | `packages/core/src/request.ts:164` `packages/core/src/request.ts:436` `packages/core/src/request.ts:758` | `packages/core/test/req-lim-conc.test.ts` |
 | LIM-DIAG-1 | Bounded diagnostic ring buffer with AsyncIterable streaming (LIM-DIAG-1). | `packages/core/src/ports.ts:14` | `packages/transport-stdio/test/req-lim-diag.test.ts` |
-| LIM-PROG-1 | LIM-PROG-1: rate-limits progress delivery to `limit` callbacks per `windowMs` (default 50 per | `packages/core/src/progress.ts:187` `packages/core/src/request.ts:479` | `packages/core/test/req-lim-prog.test.ts` |
+| LIM-PROG-1 | LIM-PROG-1: rate-limits progress delivery to `limit` callbacks per `windowMs` (default 50 per | `packages/core/src/progress.ts:187` `packages/core/src/request.ts:482` | `packages/core/test/req-lim-prog.test.ts` |
 | PROG-1 | Progress registry (S1.1, IMPLEMENTATION_PLAN.md §5.6; PROG-1..PROG-5). | `packages/core/src/progress.ts:4` `packages/core/src/progress.ts:74` | `packages/core/test/progress/progress.test.ts` |
 | PROG-2 | when the progress value strictly increases per token (PROG-2), and never after the request | `packages/core/src/progress.ts:8` | `packages/core/test/progress/progress.test.ts` |
 | PROG-3 | when the request settles. Notifications are accepted only for active tokens (PROG-3), only | `packages/core/src/progress.ts:7` | `packages/core/test/progress/progress.test.ts` |
 | PROG-4 | settled (PROG-4). progress/total may be any finite number (PROG-5). Every drop is counted. | `packages/core/src/progress.ts:9` `packages/core/src/progress.ts:122` | — (exempt) |
 | PROG-5 | Progress registry (S1.1, IMPLEMENTATION_PLAN.md §5.6; PROG-1..PROG-5). | `packages/core/src/progress.ts:4` `packages/core/src/progress.ts:9` | `packages/core/test/progress/progress.test.ts` |
 | STDIO-RECOVER-1 | prompts/get is listed as a host-overridable default only (STDIO-RECOVER-1); the spec does not | `packages/core/src/cancel.ts:18` | — (exempt) |
-| VER-2 | Picks the first version from our preference list that the server also supports (VER-2). | `packages/core/src/lifecycle.ts:114` `packages/core/src/request.ts:681` | `packages/core/test/core.test.ts` `packages/core/test/lifecycle/lifecycle.test.ts` |
+| VER-2 | Picks the first version from our preference list that the server also supports (VER-2). | `packages/core/src/lifecycle.ts:114` `packages/core/src/request.ts:684` | `packages/core/test/core.test.ts` `packages/core/test/lifecycle/lifecycle.test.ts` |
 | VER-3 | // Unsupported-version / legacy diagnostics (VER-3, VER-DIAG-1) | `packages/core/src/lifecycle.ts:123` `packages/core/src/lifecycle.ts:171` | — (exempt) |
-| VER-4 | (VER-3, VER-4). Everything else passes through. | `packages/core/src/lifecycle.ts:171` `packages/core/src/request.ts:681` | `packages/core/test/core.test.ts` `packages/core/test/lifecycle/lifecycle.test.ts` |
+| VER-4 | (VER-3, VER-4). Everything else passes through. | `packages/core/src/lifecycle.ts:171` `packages/core/src/request.ts:684` | `packages/core/test/core.test.ts` `packages/core/test/lifecycle/lifecycle.test.ts` |
 | VER-5 | memory (VER-5, VER-CACHE-1, VER-DIAG-1). Never sends initialize. Local cancels and transport | `packages/core/src/index.ts:169` `packages/core/src/lifecycle.ts:191` | `packages/core/test/lifecycle/lifecycle.test.ts` |
 | VER-6 | // server/discover and era cache (VER-5, VER-6, VER-CACHE-1) | `packages/core/src/lifecycle.ts:191` `packages/core/src/lifecycle.ts:198` | `packages/core/test/lifecycle/lifecycle.test.ts` |
 | VER-7 | // Error-code mapping (WIRE-ERR-3/4, VER-7, EDGE-32/34) | `packages/core/src/lifecycle.ts:31` `packages/core/src/lifecycle.ts:59` `packages/core/src/lifecycle.ts:384` | `packages/core/test/lifecycle/lifecycle.test.ts` |
 | VER-CACHE-1 | memory (VER-5, VER-CACHE-1, VER-DIAG-1). Never sends initialize. Local cancels and transport | `packages/core/src/index.ts:169` `packages/core/src/lifecycle.ts:191` `packages/core/src/lifecycle.ts:299` | `packages/core/test/lifecycle/lifecycle.test.ts` |
 | VER-DIAG-1 | memory (VER-5, VER-CACHE-1, VER-DIAG-1). Never sends initialize. Local cancels and transport | `packages/core/src/index.ts:169` `packages/core/src/lifecycle.ts:123` | `packages/core/test/lifecycle/lifecycle.test.ts` |
 | WIRE-CANCEL-1 | ignored and counted (WIRE-CANCEL-3), that a cancel after settle is a no-op (WIRE-CANCEL-1), | `packages/core/src/cancel.ts:11` | `packages/core/test/cancel/cancel.test.ts` `packages/core/test/req-wire.test.ts` |
-| WIRE-CANCEL-3 | ignored and counted (WIRE-CANCEL-3), that a cancel after settle is a no-op (WIRE-CANCEL-1), | `packages/core/src/cancel.ts:11` `packages/core/src/cancel.ts:157` `packages/transport-stdio/src/transport.ts:640` | `packages/core/test/cancel/cancel.test.ts` |
-| WIRE-CANCEL-4 | - notifications/cancelled is accepted only for our subscriptions/listen request (WIRE-CANCEL-4) | `packages/core/src/lifecycle.ts:358` `packages/transport-stdio/src/transport.ts:703` | `packages/core/test/lifecycle/lifecycle.test.ts` |
+| WIRE-CANCEL-3 | ignored and counted (WIRE-CANCEL-3), that a cancel after settle is a no-op (WIRE-CANCEL-1), | `packages/core/src/cancel.ts:11` `packages/core/src/cancel.ts:157` `packages/transport-stdio/src/transport.ts:641` | `packages/core/test/cancel/cancel.test.ts` |
+| WIRE-CANCEL-4 | - notifications/cancelled is accepted only for our subscriptions/listen request (WIRE-CANCEL-4) | `packages/core/src/lifecycle.ts:358` `packages/transport-stdio/src/transport.ts:704` | `packages/core/test/lifecycle/lifecycle.test.ts` |
 | WIRE-CANCEL-5 | and that interrupted non-read-only calls classify as uncertain-write (WIRE-CANCEL-5, N14). | `packages/core/src/cancel.ts:12` | `packages/core/test/cancel/cancel.test.ts` |
-| WIRE-DIR-1 | Validates that an outbound object is a JSON-RPC request (never a response envelope, WIRE-DIR-1). | `packages/core/src/jsonrpc.ts:65` `packages/core/src/jsonrpc.ts:73` `packages/transport-stdio/src/framing.ts:12` `packages/transport-stdio/src/framing.ts:20` `packages/transport-stdio/src/transport.ts:270` | `packages/core/test/core.test.ts` `packages/core/test/req-wire.test.ts` |
+| WIRE-DIR-1 | Validates that an outbound object is a JSON-RPC request (never a response envelope, WIRE-DIR-1). | `packages/core/src/jsonrpc.ts:65` `packages/core/src/jsonrpc.ts:73` `packages/transport-stdio/src/framing.ts:12` `packages/transport-stdio/src/framing.ts:20` `packages/transport-stdio/src/transport.ts:271` | `packages/core/test/core.test.ts` `packages/core/test/req-wire.test.ts` |
 | WIRE-ERR-3 | // Error-code mapping (WIRE-ERR-3/4, VER-7, EDGE-32/34) | `packages/core/src/lifecycle.ts:31` | `packages/core/test/lifecycle/lifecycle.test.ts` |
 | WIRE-ERR-4 | for every code except where noted (WIRE-ERR-4); unknown data fields are ignored. | `packages/core/src/lifecycle.ts:65` | — (exempt) |
 | WIRE-ID-1 | throw new TypeError("Outbound request id must be non-empty string or integer, never null (WIRE-ID-1)"); | `packages/core/src/jsonrpc.ts:79` | `packages/core/test/core.test.ts` |
-| WIRE-LOG-1 | Deprecated logging key; never sent (WIRE-LOG-1). | `packages/core/src/lifecycle.ts:21` `packages/core/src/lifecycle.ts:357` `packages/core/src/request.ts:121` `packages/core/src/request.ts:125` `packages/transport-stdio/src/transport.ts:656` | `packages/core/test/lifecycle/lifecycle.test.ts` |
+| WIRE-LOG-1 | Deprecated logging key; never sent (WIRE-LOG-1). | `packages/core/src/lifecycle.ts:21` `packages/core/src/lifecycle.ts:357` `packages/core/src/request.ts:124` `packages/core/src/request.ts:128` `packages/transport-stdio/src/transport.ts:657` | `packages/core/test/lifecycle/lifecycle.test.ts` |
 | WIRE-META-3 | Library identity sent as io.modelcontextprotocol/clientInfo when the host supplies none (WIRE-META-3). | `packages/core/src/lifecycle.ts:15` | — (exempt) |
-| WIRE-META-4 | throw new Error(`Caller _meta cannot override reserved key '${key}' (WIRE-META-4)`); | `packages/core/src/request.ts:111` `packages/core/src/request.ts:120` | `packages/core/test/core.test.ts` `packages/core/test/lifecycle/lifecycle.test.ts` `packages/core/test/req-wire.test.ts` |
-| WIRE-META-5 | throw new TypeError(`Invalid _meta key syntax '${key}' (WIRE-META-5)`); | `packages/core/src/request.ts:114` | `packages/core/test/lifecycle/lifecycle.test.ts` `packages/core/test/req-wire.test.ts` |
-| WIRE-RT-2 | // WIRE-RT-2: Absent resultType treated as "complete". | `packages/core/src/request.ts:714` | `packages/core/test/core.test.ts` |
-| WIRE-RT-3 | // WIRE-RT-3 / EDGE-10: Unknown or unregistered extension resultType -> protocol-violation. | `packages/core/src/request.ts:739` | `packages/core/test/core.test.ts` |
+| WIRE-META-4 | throw new Error(`Caller _meta cannot override reserved key '${key}' (WIRE-META-4)`); | `packages/core/src/request.ts:114` `packages/core/src/request.ts:123` | `packages/core/test/core.test.ts` `packages/core/test/lifecycle/lifecycle.test.ts` `packages/core/test/req-wire.test.ts` |
+| WIRE-META-5 | throw new TypeError(`Invalid _meta key syntax '${key}' (WIRE-META-5)`); | `packages/core/src/request.ts:117` | `packages/core/test/lifecycle/lifecycle.test.ts` `packages/core/test/req-wire.test.ts` |
+| WIRE-RT-2 | // WIRE-RT-2: Absent resultType treated as "complete". | `packages/core/src/request.ts:717` | `packages/core/test/core.test.ts` |
+| WIRE-RT-3 | // WIRE-RT-3 / EDGE-10: Unknown or unregistered extension resultType -> protocol-violation. | `packages/core/src/request.ts:742` | `packages/core/test/core.test.ts` |
 
 ## packages/ext-server-cards
 
@@ -103,7 +103,7 @@ no test is either on the explicit exemption list (technical debt) or a CI failur
 
 | ID | Requirement (excerpt) | Source | Tests |
 |---|---|---|---|
-| WIRE-DIR-2 | continue; // Never reply to stray response envelopes (WIRE-DIR-2). | `packages/server-transport/src/stdio.ts:41` `packages/transport-stdio/src/transport.ts:614` | `packages/core/test/req-wire.test.ts` |
+| WIRE-DIR-2 | continue; // Never reply to stray response envelopes (WIRE-DIR-2). | `packages/server-transport/src/stdio.ts:41` `packages/transport-stdio/src/transport.ts:615` | `packages/core/test/req-wire.test.ts` |
 
 ## packages/transport-http
 
@@ -138,23 +138,23 @@ no test is either on the explicit exemption list (technical debt) or a CI failur
 | ID | Requirement (excerpt) | Source | Tests |
 |---|---|---|---|
 | EDGE-11 | trailing `\r` from `\r\n`, detects invalid UTF-8 (EDGE-11), and enforces `maxLineBytes`. | `packages/transport-stdio/src/framing.ts:58` | `packages/transport-stdio/test/req-edge-a2.test.ts` |
-| EDGE-2 | // EDGE-2 / WIRE-CANCEL-3: duplicate or late response | `packages/transport-stdio/src/transport.ts:640` | `packages/transport-stdio/test/req-edge-a2.test.ts` |
-| EDGE-3 | // EDGE-3: unknown id or id type mismatch | `packages/transport-stdio/src/transport.ts:643` | `packages/core/test/core.test.ts` `packages/core/test/req-edge-a.test.ts` |
-| EDGE-35 | // WIRE-DIR-2 / EDGE-35: never reply to server-initiated JSON-RPC requests | `packages/transport-stdio/src/transport.ts:614` | `packages/transport-stdio/test/req-edge-c.test.ts` |
-| EDGE-4 | // WIRE-ERR-2 / EDGE-4: error with null/missing id is diagnostic only | `packages/transport-stdio/src/transport.ts:631` | `packages/core/test/req-edge-a.test.ts` |
-| STDIO-BATCH-1 | // STDIO-BATCH-1: JSON-RPC batch/array is a protocol violation | `packages/transport-stdio/src/transport.ts:575` `packages/transport-stdio/src/transport.ts:577` `packages/transport-stdio/src/transport.ts:589` | — (exempt) |
-| STDIO-CANCEL-1 | // Abort before send -> zero wire bytes (EDGE-6, STDIO-CANCEL-1) | `packages/transport-stdio/src/transport.ts:273` `packages/transport-stdio/src/transport.ts:738` `packages/transport-stdio/src/write-queue.ts:26` `packages/transport-stdio/src/write-queue.ts:80` | — (exempt) |
-| STDIO-FRAME-1 | terminated by `\n`, asserting no embedded raw newline or carriage return (STDIO-FRAME-1). | `packages/transport-stdio/src/framing.ts:35` `packages/transport-stdio/src/framing.ts:45` `packages/transport-stdio/src/transport.ts:270` | — (exempt) |
+| EDGE-2 | // EDGE-2 / WIRE-CANCEL-3: duplicate or late response | `packages/transport-stdio/src/transport.ts:641` | `packages/transport-stdio/test/req-edge-a2.test.ts` |
+| EDGE-3 | // EDGE-3: unknown id or id type mismatch | `packages/transport-stdio/src/transport.ts:644` | `packages/core/test/core.test.ts` `packages/core/test/req-edge-a.test.ts` |
+| EDGE-35 | // WIRE-DIR-2 / EDGE-35: never reply to server-initiated JSON-RPC requests | `packages/transport-stdio/src/transport.ts:615` | `packages/transport-stdio/test/req-edge-c.test.ts` |
+| EDGE-4 | // WIRE-ERR-2 / EDGE-4: error with null/missing id is diagnostic only | `packages/transport-stdio/src/transport.ts:632` | `packages/core/test/req-edge-a.test.ts` |
+| STDIO-BATCH-1 | // STDIO-BATCH-1: JSON-RPC batch/array is a protocol violation | `packages/transport-stdio/src/transport.ts:576` `packages/transport-stdio/src/transport.ts:578` `packages/transport-stdio/src/transport.ts:590` | — (exempt) |
+| STDIO-CANCEL-1 | // Abort before send -> zero wire bytes (EDGE-6, STDIO-CANCEL-1) | `packages/transport-stdio/src/transport.ts:274` `packages/transport-stdio/src/transport.ts:739` `packages/transport-stdio/src/write-queue.ts:26` `packages/transport-stdio/src/write-queue.ts:80` | — (exempt) |
+| STDIO-FRAME-1 | terminated by `\n`, asserting no embedded raw newline or carriage return (STDIO-FRAME-1). | `packages/transport-stdio/src/framing.ts:35` `packages/transport-stdio/src/framing.ts:45` `packages/transport-stdio/src/transport.ts:271` | — (exempt) |
 | STDIO-FRAME-2 | Incremental byte-safe newline-delimited UTF-8 splitter (STDIO-FRAME-2, STDIO-LIMIT-1). | `packages/transport-stdio/src/framing.ts:56` | — (exempt) |
-| STDIO-LAUNCH-1 | Optional spawn override for unit testing launch parameters (STDIO-LAUNCH-1). | `packages/transport-stdio/src/transport.ts:108` `packages/transport-stdio/src/transport.ts:459` | — (exempt) |
+| STDIO-LAUNCH-1 | Optional spawn override for unit testing launch parameters (STDIO-LAUNCH-1). | `packages/transport-stdio/src/transport.ts:109` `packages/transport-stdio/src/transport.ts:460` | — (exempt) |
 | STDIO-LIMIT-1 | export const DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024; // 16 MiB (STDIO-LIMIT-1) | `packages/transport-stdio/src/framing.ts:8` `packages/transport-stdio/src/framing.ts:56` | — (exempt) |
-| STDIO-ROUTE-1 | // STDIO-ROUTE-1: progress notifications by progressToken | `packages/transport-stdio/src/transport.ts:662` | — (exempt) |
-| STDIO-ROUTE-2 | Registers an external listener for notifications matching `io.modelcontextprotocol/subscriptionId` (STDIO-ROUTE-2). | `packages/transport-stdio/src/transport.ts:249` `packages/transport-stdio/src/transport.ts:676` | — (exempt) |
+| STDIO-ROUTE-1 | // STDIO-ROUTE-1: progress notifications by progressToken | `packages/transport-stdio/src/transport.ts:663` | — (exempt) |
+| STDIO-ROUTE-2 | Registers an external listener for notifications matching `io.modelcontextprotocol/subscriptionId` (STDIO-ROUTE-2). | `packages/transport-stdio/src/transport.ts:250` `packages/transport-stdio/src/transport.ts:677` | — (exempt) |
 | STDIO-STDERR-1 | Bounded stderr ring buffer with per-line cap (STDIO-STDERR-1, STDIO-STDERR-2). | `packages/transport-stdio/src/stderr-ring.ts:10` | — (exempt) |
 | STDIO-STDERR-2 | Bounded stderr ring buffer with per-line cap (STDIO-STDERR-1, STDIO-STDERR-2). | `packages/transport-stdio/src/stderr-ring.ts:10` | — (exempt) |
-| STDIO-STDIN-1 | (never a response envelope, WIRE-DIR-1 / STDIO-STDIN-1). | `packages/transport-stdio/src/framing.ts:12` `packages/transport-stdio/src/transport.ts:270` | — (exempt) |
+| STDIO-STDIN-1 | (never a response envelope, WIRE-DIR-1 / STDIO-STDIN-1). | `packages/transport-stdio/src/framing.ts:12` `packages/transport-stdio/src/transport.ts:271` | — (exempt) |
 | STDIO-WRITE-1 | for `notifications/cancelled` (STDIO-WRITE-1, STDIO-CANCEL-1). | `packages/transport-stdio/src/write-queue.ts:26` | — (exempt) |
-| WIRE-ERR-2 | // WIRE-ERR-2 / EDGE-4: error with null/missing id is diagnostic only | `packages/transport-stdio/src/transport.ts:631` | `packages/core/test/req-wire.test.ts` |
+| WIRE-ERR-2 | // WIRE-ERR-2 / EDGE-4: error with null/missing id is diagnostic only | `packages/transport-stdio/src/transport.ts:632` | `packages/core/test/req-wire.test.ts` |
 
 ## Test-only IDs
 

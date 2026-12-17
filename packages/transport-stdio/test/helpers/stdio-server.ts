@@ -88,7 +88,7 @@ let splitRemainder: Buffer | undefined;
 
 function progress(params: Record<string, unknown>): unknown[] {
   const meta = params["_meta"] as Record<string, unknown> | undefined;
-  const token = meta?.["io.modelcontextprotocol/progressToken"];
+  const token = meta?.["progressToken"] ?? meta?.["io.modelcontextprotocol/progressToken"];
   return token === undefined
     ? []
     : [{ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: token, progress: 1 } }];
@@ -212,7 +212,7 @@ function handleMessage(msg: Record<string, unknown>): void {
       typeof params["_meta"] === "object" && params["_meta"] !== null
         ? (params["_meta"] as Record<string, unknown>)
         : {};
-    const token = meta["io.modelcontextprotocol/progressToken"];
+    const token = meta["progressToken"] ?? meta["io.modelcontextprotocol/progressToken"];
     if (token !== undefined) {
       sendJson({
         jsonrpc: "2.0",

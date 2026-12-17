@@ -45,7 +45,8 @@ describe("[LIM-PROG-1] progress delivery rate limit", () => {
       start(req) {
         let resolve!: (e: ExchangeEnd) => void;
         const done = new Promise<ExchangeEnd>((r) => (resolve = r));
-        const token = (req.params?.["_meta"] as Record<string, unknown>)["io.modelcontextprotocol/progressToken"];
+        const meta = req.params?.["_meta"] as Record<string, unknown>;
+        const token = meta["progressToken"] ?? meta["io.modelcontextprotocol/progressToken"];
         const notifications: AsyncIterable<JsonRpcNotification> = {
           async *[Symbol.asyncIterator]() {
             for (let i = 1; i <= 200; i++) {

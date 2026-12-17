@@ -37,7 +37,7 @@ export const DEFAULT_MAX_REDIRECTS = 3;
 export const DEFAULT_LISTEN_IDLE_MS = 120_000;
 
 const META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
-const META_PROGRESS_TOKEN = "io.modelcontextprotocol/progressToken";
+const META_PROGRESS_TOKEN = "progressToken";
 const META_SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId";
 // SESS-1 (SEP-2567 sessionless MCP): Mcp-Session-Id is removed from the
 // protocol. It is never sent, inbound values are ignored (never stored or
