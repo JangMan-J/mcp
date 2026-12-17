@@ -353,7 +353,13 @@ describe("HttpTransport SSE handling", () => {
       const t = new HttpTransport({ url: srv.url });
       const ac = new AbortController();
       const ex = t.start(req(1, "tools/call", { name: "w" }), { signal: ac.signal, idempotent: false, timeoutMs: 60_000 });
-      setTimeout(() => ac.abort("user"), 30);
+      // Abort only once the server has received the request: it records on body end, so a blind
+      // short delay can abort before the POST lands and flake on slow runners (HTTP-CANCEL-1).
+      const deadline = Date.now() + 5_000;
+      while (srv.requests.length === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      ac.abort("user");
       const end = await ex.done;
       expect(end.kind).toBe("failure");
       expect(srv.requests).toHaveLength(1); // no second POST for notifications/cancelled
