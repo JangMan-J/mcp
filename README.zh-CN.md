@@ -10,7 +10,7 @@
 
 </div>
 
-`@jangmanj/mcp` 是实现模型上下文协议（MCP）的 Node.js 库。客户端可以启动本地进程，通过标准输入输出通信，也可以向流式 HTTP 端点发送请求。同一个包还提供这两种传输方式的服务器实现，以及读取 `mcp.json` 的 Pi 扩展。
+`@jangmanj/mcp` 是实现模型上下文协议（MCP）的 Node.js 库。客户端既可以启动本地进程，通过标准输入和标准输出与它通信，也可以通过流式 HTTP（Streamable HTTP）访问远程服务器。同一个包还提供这两种传输方式的服务器实现，以及读取 `mcp.json` 的 Pi 扩展。
 
 连接前请先核对协议版本。本包面向 MCP `2026-07-28`，随每个请求发送协议元数据，无法连接要求先执行旧版 `initialize` 握手的服务器。本包不渲染 MCP Apps，Pi 扩展也会过滤掉 `ui://` 资源。
 
@@ -18,7 +18,7 @@
 
 - **发现并调用工具。** `connection.tools.list()` 自动遍历分页结果。`connection.tools.call()` 返回调用结果，失败时抛出 `McpOutcomeError`。
 - **两种传输方式共用同一套处理函数。** 在 `McpServer` 上注册工具后，选择 `StdioServerHost` 作为子进程运行，或用 `HttpServerHost` 提供网络服务。
-- **跟踪变更。** 用 `connection.listen()` 监听目录和资源更新。若想在某个事件发生时收到通知，用 `connection.events.subscribe()` 按名称订阅。
+- **监听变更。** 用 `connection.listen()` 跟踪工具列表、资源等的变化。要在某个事件发生时收到通知，用 `connection.events.subscribe()` 按事件名订阅。
 - **跟踪长时间运行的任务。** 启用 `tasks: true` 后，`connection.tasks.call()` 可能返回 `TaskHandle`。保留这个句柄，重新连接后仍能查询进度或取消任务。
 - **在 Pi 中使用工具。** 用 `/mcp` 查看已连接的服务器，指定哪些工具在会话中可见，以及哪些事件可以触发新一轮对话。
 
@@ -126,7 +126,7 @@ pi install ./path/to/mcp
 
 | 导入路径 | 用途 |
 | --- | --- |
-| `@jangmanj/mcp/client` | 从 `connect()`、`TaskHandle` 和 `McpOutcomeError` 入手。 |
+| `@jangmanj/mcp/client` | 用 `connect()` 建立连接，用 `TaskHandle` 跟踪任务，用 `McpOutcomeError` 处理调用错误。 |
 | `@jangmanj/mcp`、`@jangmanj/mcp/core` | 用 `McpClient` 管理 JSON-RPC 请求并检查 `Outcome`。 |
 | `@jangmanj/mcp/ops` | 用 `createOps()` 调用工具、访问资源、获取提示词和补全参数。 |
 | `@jangmanj/mcp/transport-stdio`、`@jangmanj/mcp/transport-http` | 直接管理子进程或流式 HTTP 连接。 |
@@ -167,7 +167,9 @@ export async function startJob(url, tool, args) {
 
 `connect()` 使用 `stdio`、`http` 或自定义的 `transport` 创建 `McpClient`。客户端把协议元数据放入 `_meta`。HTTP 传输层会移除 `Mcp-Session-Id`，因此跨请求的操作需要显式传递任务 ID 等句柄。启用 `discover`、`tasks` 或 `skills` 后，客户端会在初次连接时和切换到新连接前运行 `server/discover`。
 
-如果要根据错误类型决定下一步操作，可以使用 `connection.ops`。返回值的 `Outcome.kind` 能区分工具错误和传输失败。若写入请求后连接断开，服务器可能已经执行了操作。只有在重复执行安全的情况下才建议设置 `reconnectOnDrop: true`：客户端会重建连接并重试一次。自定义传输需要提供工厂函数才能重建连接。
+要区分工具报错和传输失败，可以通过 `connection.ops` 发起调用，检查返回值中的 `Outcome.kind`。
+
+如果请求发出后连接断开，服务器可能已经执行了操作。只有确认重复执行不会造成问题时，才开启 `reconnectOnDrop: true`。开启后，`connection.tools.call()` 和 `connection.tasks.call()` 遇到断线会重连并重试一次，除非调用方已取消请求。直接通过 `connection.ops` 发起的调用不会这样重试。使用自定义传输时，需要提供工厂函数，让客户端能重新建立连接。
 
 ### 变更通知与具名事件
 
@@ -179,7 +181,7 @@ export async function startJob(url, tool, args) {
 
 `McpServer.handleRequest()` 分发普通请求。`openStream()` 通过 `PushChannel` 处理订阅和具名事件流。标准输入输出模式下，每行是一条 JSON-RPC 消息。请将标准输出留给协议，把诊断信息写到标准错误。HTTP 服务器默认在 `/mcp` 接收 POST 请求，通过 SSE 发送流式响应，并提供 `GET /healthz`。
 
-向 HTTP 服务器传入 `serverCard` 后，在默认路径配置下可以访问 `/mcp/server-card` 和 `/.well-known/ai-catalog.json`。客户端的 `serverCard()` 在获取公开卡片时不转发 MCP 凭据。要确认服务器实际支持的能力，请使用实时发现。
+如果沿用默认路径，给 HTTP 服务器传入 `serverCard` 即可访问 `/mcp/server-card` 和 `/.well-known/ai-catalog.json`。客户端的 `serverCard()` 在获取公开卡片时不转发 MCP 凭据。要确认服务器当前支持哪些功能，请通过 `server/discover` 实时查询。
 
 需要认证时，将 `http.authProvider` 设为 `ConfiguredBearer`、`ClientCredentialsAuth` 或 `OAuthAuthorization` 的实例。交互式登录可以使用 `startLoopbackRedirect()` 或 `startHostedRedirect()`。单独运行 `mcp-callback --redirect-uri <url> --once` 时，进程为每个事件输出一行 JSON，在转发首个回调后退出。标准输出可能含有授权码，请妥善保护。只有在可信代理自行设置 `X-Forwarded-Host` 时才使用 `--trust-proxy`。
 
@@ -187,9 +189,9 @@ export async function startJob(url, tool, args) {
 
 [Pi 适配器](adapters/pi/) 优先使用文件中的配置，而非其他扩展注册的同名服务器。受信任的项目可以替换用户配置中的服务器，也可以只覆盖 `enabled`、`exposure`、`toolExposure`、`subscribe` 和 `eventDelivery`。`auth` 和 `oauth` 只放在用户配置中。配置值支持 `${VAR}` 和 `${VAR:-fallback}` 形式的变量展开。
 
-默认的 `codemode` 模式会在 Pi 中将工具注册为 `deferred`，也可选择 `direct`、`deferred` 或 `hidden`。`toolExposure` 优先采用精确匹配，其次才是第一个匹配的 `*` 模式。默认不订阅事件。设置 `subscribe: ["mail"]` 可限定订阅范围，`subscribe: true` 则订阅服务器公布的所有事件。事件到达后可能触发新一轮对话。`eventDelivery` 默认为 `followUp`，也可选 `steer` 或 `nextTurn`。
+工具的可见性默认为 `codemode`，此时扩展会以 `deferred` 的方式向 Pi 注册工具。也可以显式设置为 `direct`、`deferred` 或 `hidden`。`toolExposure` 优先采用精确匹配，其次才是第一个匹配的 `*` 模式。默认不订阅事件。设置 `subscribe: ["mail"]` 可限定订阅范围，`subscribe: true` 则订阅服务器公布的所有事件。事件到达后可能触发新一轮对话。`eventDelivery` 默认为 `followUp`，也可选 `steer` 或 `nextTurn`。
 
-对于 HTTP 服务器，用 `auth.provider` 选择 Pi 中对应服务商的令牌。交互式 OAuth 登录时，`oauth.callbackUrl` 优先于 `oauth.callbackPort`。适配器在 Pi 的智能体目录中将凭据保存在 `mcp-oauth.json` 中，并轮换写入 `mcp.log`。过长的文本结果会写入临时文件，会话中只显示预览和路径。
+对于 HTTP 服务器，用 `auth.provider` 选择 Pi 中对应服务商的令牌。交互式 OAuth 登录时，`oauth.callbackUrl` 优先于 `oauth.callbackPort`。在 Pi 的智能体目录下，`mcp-oauth.json` 保存 OAuth 凭据，`mcp.log` 记录诊断信息。日志超过 5 MiB 后，适配器会在下次写入前把它重命名为 `mcp.log.1`。过长的文本结果会写入临时文件，会话中只显示预览和路径。
 
 ## 从源码构建
 

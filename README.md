@@ -126,7 +126,7 @@ Start Pi in that directory or run `/reload` in an open session. `/mcp tools demo
 
 | Import | Use it to |
 | --- | --- |
-| `@jangmanj/mcp/client` | Start with `connect()`, `TaskHandle` and `McpOutcomeError`. |
+| `@jangmanj/mcp/client` | Connect with `connect()`, track jobs with `TaskHandle` and handle call errors with `McpOutcomeError`. |
 | `@jangmanj/mcp`, `@jangmanj/mcp/core` | Manage JSON-RPC requests and inspect `Outcome` values with `McpClient`. |
 | `@jangmanj/mcp/ops` | Use `createOps()` for tools, resources, prompts and argument completion. |
 | `@jangmanj/mcp/transport-stdio`, `@jangmanj/mcp/transport-http` | Control a child process or a Streamable HTTP connection directly. |
@@ -167,7 +167,9 @@ export async function startJob(url, tool, args) {
 
 `connect()` builds an `McpClient` over `stdio`, `http` or a custom `transport`. The client puts protocol metadata in `_meta`. The HTTP transport strips `Mcp-Session-Id`, so a workflow that spans requests needs an explicit handle, such as a task ID. Enabling `discover`, `tasks` or `skills` runs `server/discover` on connection and before switching to a replacement.
 
-Use `connection.ops` when the error changes what you should do next. Its `Outcome.kind` distinguishes a tool error from a transport failure. If a connection drops after a write, the server may already have acted. Set `reconnectOnDrop: true` only for calls you can safely repeat: the client rebuilds the connection and retries the call once. A custom transport needs a factory for this to work.
+Use `connection.ops` to distinguish a tool error from a transport failure by inspecting `Outcome.kind`.
+
+If the connection drops after a write, the server may already have acted. Enable `reconnectOnDrop: true` only if it’s safe to repeat the call. On a dropped connection, `connection.tools.call()` and `connection.tasks.call()` reconnect and retry once unless the caller has aborted. Direct calls through `connection.ops` don’t get this retry. For a custom transport, supply a factory so the client can rebuild it.
 
 ### Notifications and named events
 
@@ -179,7 +181,7 @@ For example, if the server advertises a `mail` event, call `await connection.eve
 
 `McpServer.handleRequest()` dispatches ordinary calls. `openStream()` routes subscriptions and named event streams through a `PushChannel`. The stdio host uses one JSON-RPC message per line. Reserve stdout for the protocol and write diagnostics to stderr. The HTTP host accepts POST requests at `/mcp` by default, streams replies over SSE and serves `GET /healthz`.
 
-Pass `serverCard` to the HTTP host to expose `/mcp/server-card` and `/.well-known/ai-catalog.json` at the default path. The client’s `serverCard()` fetches the public card without forwarding MCP credentials. Use live discovery to check capabilities.
+Pass `serverCard` to the HTTP host to expose `/mcp/server-card` and `/.well-known/ai-catalog.json` at the default path. The client’s `serverCard()` fetches the public card without forwarding MCP credentials. Use `server/discover` to check current capabilities.
 
 For authenticated HTTP calls, configure `http.authProvider` with `ConfiguredBearer`, `ClientCredentialsAuth` or `OAuthAuthorization`. Interactive sign-in can use `startLoopbackRedirect()` or `startHostedRedirect()`. A separate `mcp-callback --redirect-uri <url> --once` process prints one JSON object per event and exits after the first relayed callback. Protect stdout: it may contain an authorization code. Use `--trust-proxy` only when a trusted proxy sets `X-Forwarded-Host` itself.
 
@@ -189,7 +191,7 @@ The [Pi adapter](adapters/pi/) gives file entries precedence over servers regist
 
 Default `codemode` exposure registers tools as `deferred` in Pi. Other choices are `direct`, `deferred` and `hidden`. An exact `toolExposure` key takes precedence over the first matching `*` pattern. Event subscriptions are off by default. Use `subscribe: ["mail"]` for an allowlist or `subscribe: true` for all advertised events. Delivery can start a turn. `eventDelivery` defaults to `followUp` and also accepts `steer` and `nextTurn`.
 
-For HTTP servers, `auth.provider` selects a Pi provider token. In interactive OAuth, `oauth.callbackUrl` takes precedence over `oauth.callbackPort`. The adapter stores credentials in `mcp-oauth.json` and rotates `mcp.log` in Pi’s agent directory. Long text results go to temporary files, with a preview and path in the session.
+For HTTP servers, `auth.provider` selects a Pi provider token. In interactive OAuth, `oauth.callbackUrl` takes precedence over `oauth.callbackPort`. In Pi’s agent directory, `mcp-oauth.json` stores OAuth credentials. Diagnostics go to `mcp.log`. If the log exceeds 5 MiB, the adapter renames it to `mcp.log.1` before the next write. Long text results go to temporary files, with a preview and path in the session.
 
 ## Build from source
 
