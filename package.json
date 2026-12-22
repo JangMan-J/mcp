@@ -127,12 +127,12 @@
     "ajv": "8.20.0"
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
-    "dependency-cruiser": "18.8.0",
-    "fast-check": "4.10.3",
+    "@types/node": "26.6.12",
+    "dependency-cruiser": "18.9.1",
+    "fast-check": "5.0.1",
     "json-schema-to-typescript": "16.0.0",
-    "typescript": "7.0.2",
-    "vitest": "5.1.1"
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": ">=22.19.0"
