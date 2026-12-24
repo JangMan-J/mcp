@@ -43,13 +43,14 @@ describe("HandleTracker (SEP-2567 explicit state handles)", () => {
 		expect(isDestroyTool("destroy_basket")).toBe(true);
 		expect(isDestroyTool("delete-browser")).toBe(true);
 		expect(isDestroyTool("close_session")).toBe(true);
+		expect(isDestroyTool("stream_stop")).toBe(true);
 		expect(isDestroyTool("create_basket")).toBe(false);
 		expect(isDestroyTool("add_item")).toBe(false);
 	});
 });
 
 describe("injectStateHandles compaction survival", () => {
-	const minted = { role: "assistant", content: [{ type: "text", text: "created" }] };
+	const summary = { role: "compactionSummary", timestamp: 42, summary: "Bought shoes." };
 	const resultWithHandle = {
 		role: "user",
 		content: [{ type: "text", text: "Created basket bsk_a1b2c3" }],
@@ -62,45 +63,45 @@ describe("injectStateHandles compaction survival", () => {
 	}
 
 	it("[SESS-3] leaves context untouched while the handle is still in the retained transcript", () => {
-		const messages = [minted, resultWithHandle];
-		expect(injectStateHandles(messages, trackerWithHandle())).toBeUndefined();
+		const quoted = { role: "toolResult", content: [{ type: "text", text: "quoted " + HANDLE_MESSAGE_MARKER }] };
+		const messages = [summary, resultWithHandle, quoted];
+		const t = trackerWithHandle();
+		expect(injectStateHandles(messages, t)).toBeUndefined();
+		t.observe("shop", "create_browser", { browser_id: "brw_z9" });
+		expect(injectStateHandles(messages, t)).toBeUndefined();
 	});
 
 	it("[SESS-3] re-injects the handle after compaction dropped the minting result", () => {
 		const t = trackerWithHandle();
-		const summary = { role: "user", content: "Summary of earlier work: bought shoes." };
-		const out = injectStateHandles([summary], t, () => 42);
+		const out = injectStateHandles([summary], t);
 		expect(out).toHaveLength(2);
 		const injected = out![1] as { role: string; content: { type: string; text: string }[]; timestamp: number };
 		expect(injected.role).toBe("user");
 		expect(injected.timestamp).toBe(42);
 		expect(injected.content[0]!.text).toContain(HANDLE_MESSAGE_MARKER);
 		expect(injected.content[0]!.text).toContain("shop/create_basket: basket_id=bsk_a1b2c3");
+
+		// Pi rebuilds context from the original history, not the last hook result.
+		const reply = { role: "assistant", content: [{ type: "thinking", thinking: "..." }] };
+		const result = { role: "toolResult", content: [{ type: "text", text: "ok" }] };
+		const next = injectStateHandles([summary, reply, result], t);
+		expect(next).toEqual([...out!, reply, result]);
 	});
 
-	it("[SESS-3] replaces a stale injection instead of accumulating copies, and drops it when handles are gone", () => {
+	it("[SESS-3] does not inject before compaction or carry a snapshot into a new session", () => {
 		const t = trackerWithHandle();
-		const stale = {
-			role: "user",
-			content: [{ type: "text", text: `${HANDLE_MESSAGE_MARKER} old block basket_id=bsk_a1b2c3` }],
-		};
-		// Handle value only present in the stale injection: it must not count as retained.
-		const out = injectStateHandles([stale], t, () => 1);
-		expect(out).toHaveLength(1); // stale block stripped, fresh block injected
-		expect(JSON.stringify(out).split(HANDLE_MESSAGE_MARKER)).toHaveLength(2); // exactly one block
-
+		expect(injectStateHandles([], t)).toBeUndefined();
+		expect(injectStateHandles([summary], t)).toHaveLength(2);
 		t.clear();
-		const cleaned = injectStateHandles(out!, t);
-		expect(cleaned).toHaveLength(0);
-		expect(JSON.stringify(cleaned)).not.toContain(HANDLE_MESSAGE_MARKER);
-		expect(injectStateHandles([minted], t)).toBeUndefined();
+		expect(injectStateHandles([summary], t)).toBeUndefined();
 	});
 
 	it("[SESS-3] injects only the handles missing from retained context", () => {
 		const t = trackerWithHandle();
 		t.observe("shop", "create_browser", { browser_id: "brw_z9" });
-		const out = injectStateHandles([resultWithHandle], t, () => 0);
-		expect(out).toHaveLength(2);
+		const out = injectStateHandles([summary, resultWithHandle], t);
+		expect(out).toHaveLength(3);
+		expect(out![2]).toBe(resultWithHandle);
 		const text = (out![1] as { content: { text: string }[] }).content[0]!.text;
 		expect(text).toContain("brw_z9");
 		expect(text).not.toContain("bsk_a1b2c3");

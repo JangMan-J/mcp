@@ -32,7 +32,8 @@ const MAX_VALUE_CHARS = 256;
 const DESTROY_TOOL = /^(destroy|delete|close|release|terminate|remove|drop|end)[_-]/i;
 
 export function isDestroyTool(toolName: string): boolean {
-	return DESTROY_TOOL.test(toolName);
+	// stream_stop returns the released session_id, not a new handle.
+	return toolName === "stream_stop" || DESTROY_TOOL.test(toolName);
 }
 
 function isHandleKey(key: string): boolean {
@@ -50,6 +51,7 @@ function isHandleValue(value: unknown): value is string {
 
 export class HandleTracker {
 	private readonly entries = new Map<string, TrackedHandle>();
+	private snapshot: { timestamp: number; text: string | undefined } | undefined;
 	private readonly max: number;
 	private readonly now: () => number;
 
@@ -100,29 +102,24 @@ export class HandleTracker {
 		return this.entries.size;
 	}
 
+	/** Freeze even an empty snapshot: later tools cannot rewrite an earlier request. */
+	compactionNote(timestamp: number, messages: readonly unknown[]): string | undefined {
+		if (this.snapshot?.timestamp !== timestamp) {
+			const retained = this.size ? JSON.stringify(messages) : "";
+			const missing = this.list().filter((h) => !retained.includes(h.value));
+			this.snapshot = { timestamp, text: missing.length ? renderBlock(missing) : undefined };
+		}
+		return this.snapshot.text;
+	}
+
 	clear(): void {
+		this.snapshot = undefined;
 		this.entries.clear();
 	}
 }
 
 /** Marker identifying an injected handle-survival message in the transcript. */
 export const HANDLE_MESSAGE_MARKER = "[MCP STATE HANDLES]";
-
-function messageText(message: unknown): string {
-	if (typeof message !== "object" || message === null) return "";
-	const content = (message as { content?: unknown }).content;
-	if (typeof content === "string") return content;
-	if (Array.isArray(content)) {
-		return content
-			.map((b) =>
-				typeof b === "object" && b !== null && (b as { type?: unknown }).type === "text"
-					? String((b as { text?: unknown }).text ?? "")
-					: "",
-			)
-			.join("\n");
-	}
-	return "";
-}
 
 function renderBlock(handles: readonly TrackedHandle[]): string {
 	const lines = handles.map((h) => `- ${h.server}/${h.tool}: ${h.field}=${h.value}`);
@@ -133,29 +130,15 @@ function renderBlock(handles: readonly TrackedHandle[]): string {
 }
 
 /**
- * Compaction-survival hook for `pi.on("context")` (SESS-3). Strips any previous
- * injection, then re-injects one compact user message listing tracked handles
- * that no longer appear anywhere in the retained messages. Returns undefined
- * when nothing changes, so the prompt cache prefix is untouched in the common
- * case where the minting tool results are still in context.
+ * Pi rebuilds context before each call. Anchor the note to the compaction,
+ * not the moving tail. No transcript text is treated as an adapter marker.
  */
-export function injectStateHandles(
-	messages: readonly unknown[],
-	tracker: HandleTracker,
-	now: () => number = () => Date.now(),
-): unknown[] | undefined {
-	const kept = messages.filter((m) => !messageText(m).includes(HANDLE_MESSAGE_MARKER));
-	const stripped = kept.length !== messages.length;
-	if (tracker.size === 0) return stripped ? kept : undefined;
-	const haystack = JSON.stringify(kept);
-	const missing = tracker.list().filter((h) => !haystack.includes(h.value));
-	if (missing.length === 0) return stripped ? kept : undefined;
-	return [
-		...kept,
-		{
-			role: "user",
-			content: [{ type: "text", text: renderBlock(missing) }],
-			timestamp: now(),
-		},
-	];
+export function injectStateHandles(messages: readonly unknown[], tracker: HandleTracker): unknown[] | undefined {
+	const index = messages.findIndex((m) => (m as { role?: string } | null)?.role === "compactionSummary");
+	const timestamp = (messages[index] as { timestamp?: number } | undefined)?.timestamp;
+	if (timestamp === undefined) return undefined;
+	const text = tracker.compactionNote(timestamp, messages);
+	if (!text) return undefined;
+	const note = { role: "user", content: [{ type: "text", text }], timestamp };
+	return [...messages.slice(0, index + 1), note, ...messages.slice(index + 1)];
 }

@@ -197,13 +197,17 @@ describe("McpBridge against a real stdio server", () => {
 			]);
 
 			// Compaction dropped the minting result: the handle is re-injected into context.
-			const injected = b.injectStateHandles([{ role: "user", content: "summary without the id" }]);
+			const summary = { role: "compactionSummary", summary: "summary without the id", timestamp: 42 };
+			const injected = b.injectStateHandles([summary]);
 			expect(JSON.stringify(injected)).toContain("bsk_test1");
 
 			const destroy = tools.get("mcp__fake__destroy_basket");
 			await destroy?.execute("c2", { basket_id: "bsk_test1" }, undefined, undefined, {});
 			expect(b.handles.size).toBe(0);
-			expect(b.injectStateHandles([{ role: "user", content: "summary" }])).toBeUndefined();
+			// The destroy result is new history. It cannot rewrite the earlier request.
+			const result = { role: "toolResult", content: "Destroyed bsk_test1" };
+			expect(b.injectStateHandles([summary, result])).toEqual([...injected!, result]);
+			expect(b.injectStateHandles([{ ...summary, timestamp: 43 }])).toBeUndefined();
 		},
 		20_000,
 	);

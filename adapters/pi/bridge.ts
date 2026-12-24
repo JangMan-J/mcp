@@ -345,10 +345,11 @@ export class McpBridge {
 		this.warnedUnreachable = false;
 		this.eventCursors.clear();
 		this.seenEventIds.clear();
+		this.handles.clear();
 	}
 
 	/**
-	 * `pi.on("context")` hook (SESS-3): re-inject state handles that compaction
+	 * `pi.on("context_with_system")` hook (SESS-3): re-inject state handles that compaction
 	 * dropped from the retained transcript. Undefined means "no change".
 	 */
 	injectStateHandles(messages: readonly unknown[]): unknown[] | undefined {

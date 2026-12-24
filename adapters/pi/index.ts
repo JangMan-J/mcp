@@ -383,8 +383,9 @@ export default function (pi: ExtensionAPI) {
 		await bridge.reconnectIfSignedInExternally();
 	});
 
-	// SESS-3 (SEP-2567): keep explicit state handles alive across compaction.
-	pi.on("context", async (event, _ctx) => {
+	// Keep system and tool updates in place. Pi collapses them into the
+	// leading prompt if a plain "context" hook changes the message list.
+	pi.on("context_with_system", (event) => {
 		const messages = bridge.injectStateHandles(event.messages);
 		return messages !== undefined ? { messages } : undefined;
 	});
